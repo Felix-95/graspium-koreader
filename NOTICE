@@ -1,0 +1,69 @@
+Graspium for KOReader (graspium.koplugin)
+Copyright (C) 2026 Graspium
+
+Licensed under the GNU Affero General Public License version 3 or (at your option) any later
+version (SPDX: AGPL-3.0-or-later), except where a file says otherwise. The full licence text is in
+LICENSE. This program is distributed WITHOUT ANY WARRANTY.
+
+Code adapted from other projects
+================================
+
+1. KOReader, https://github.com/koreader/koreader
+   Copyright (C) the KOReader authors and contributors
+   Licence: GNU Affero General Public License version 3, as distributed in KOReader's COPYING.
+   KOReader's source files carry no per-file licence header and KOReader does not state "or any
+   later version", so the files below are licensed AGPL-3.0-only (their SPDX line says so).
+
+   - graspium.koplugin/graspium_bgjob.lua
+     adapted from frontend/ui/trapper.lua, Trapper:dismissableRunInSubprocess (compared against
+     KOReader v2026.07.1): the inline fallback outside a coroutine, the fork with a pipe, the
+     dismiss callback that resumes the coroutine, the poll loop with a growing interval, and the
+     kill-and-collect of a cancelled child. Graspium's additions: length-prefixed progress frames
+     and an overall deadline.
+   - tests/lib/partial_md5.lua (test helper, not part of the plugin folder)
+     the sampling loop of util.partialMD5, frontend/util.lua.
+
+2. LuaSec, https://github.com/brunoos/luasec (the version KOReader builds)
+   - graspium.koplugin/graspium_http.lua, the function verified_create
+     adapted from LuaSec 1.3.2, src/https.lua, function tcp(), with certificate verification
+     turned on and a host name check added.
+
+   LuaSec src/https.lua: Copyright (C) 2009-2023 PUC-Rio
+   LuaSec: Copyright (C) 2006-2023 Bruno Silvestre, UFG
+
+   Permission is hereby granted, free of charge, to any person obtaining a copy of this software
+   and associated documentation files (the "Software"), to deal in the Software without
+   restriction, including without limitation the rights to use, copy, modify, merge, publish,
+   distribute, sublicense, and/or sell copies of the Software, and to permit persons to whom the
+   Software is furnished to do so, subject to the following conditions:
+
+   The above copyright notice and this permission notice shall be included in all copies or
+   substantial portions of the Software.
+
+   THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED, INCLUDING
+   BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A PARTICULAR PURPOSE AND
+   NONINFRINGEMENT. IN NO EVENT SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM,
+   DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+   OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
+
+Ideas and techniques followed, no code copied
+=============================================
+
+- KOReader's own plugins and reader modules, used through KOReader's plugin API (AGPL-3.0):
+  plugins/kosync.koplugin/main.lua (settings file, the partial-MD5 fingerprint from the book's
+  metadata, reading the position, pushing on close and suspend, the periodic push, moving with
+  the GotoXPointer event, the rule that a page turned here after the remote save wins),
+  plugins/qrclipboard.koplugin/main.lua (a button in the highlight dialog),
+  frontend/apps/reader/modules/readerhighlight.lua saveHighlight (the fields of a highlight
+  item, which main.lua's "Save as note" fills the same way), readerbookmark.lua
+  (AnnotationsModified counts), frontend/ui/network/manager.lua (turning Wi-Fi on for one sync).
+- assistant.koplugin, https://github.com/omer-faruq/assistant.koplugin (GPL-3.0),
+  core/querier.lua: reading a subprocess pipe while the child still runs, so progress can be
+  shown.
+- Readest, https://github.com/readest/readest (AGPL-3.0), apps/readest.koplugin/main.lua: after
+  wake, looking every 2 seconds for up to 60 seconds for a connection and a default route before
+  pulling (graspium_retry.lua), and pushing highlights soon after each change instead of waiting
+  for close. Reimplemented; no code copied.
+- AnnotationSync.koplugin, https://github.com/dani84bs/AnnotationSync.koplugin (MIT,
+  Copyright (c) 2025 Daniele Trainini): holding back deletions when a book suddenly has no
+  highlights at all.
