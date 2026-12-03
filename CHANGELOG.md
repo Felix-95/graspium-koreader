@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.6.0 (2026-12-03)
+
+- While Graspium answers, the waiting strip shows the book's own small animation instead of the
+  stepping dot: the four poses the Graspium app shows (a lighthouse, a dragon, …), as a black and
+  white picture left of "Graspium is thinking…", one frame every 0.6 seconds in the order
+  1-2-3-4-3-2. Each step is a fast refresh of the picture's rectangle only, paused while a keyboard
+  or menu covers the strip, stopped with Cancel or the answer. "Still working…" after 15 seconds
+  stays.
+- The frames come from the new `POST /wait-animation` and are kept per book in KOReader's
+  `cache/graspium/wait/` folder. The plugin asks when a book opens and after an answer, only when
+  the reader is already online (never a Wi-Fi prompt for it), in the background, and at most once a
+  day per book once it has the frames; while Graspium is still making a book's animation it looks
+  again after the next answer. Frames are checked before they are written (2 to 8, each a PNG under
+  64 KB). Without an animation, or with any failure, the dot as before.
+- A book that has no animation yet gets one made, as when it is opened in the Graspium app (the same
+  per-account limit).
+
 ## 0.5.0 (2026-12-02)
 
 - The answer opens in a panel on half the screen instead of a full-screen viewer; the book stays

@@ -17,8 +17,10 @@ connected, or a code you type), with nothing else to switch on:
 - an answer about a selection can be saved as the note of a highlight
 - a book Graspium does not have yet (EPUB, at most 30 MB) can be sent from the reader, only after
   you say yes
+- while Graspium answers, the waiting strip shows the book's own small animation (the same one the
+  Graspium app shows), once it is on the reader; until then a stepping dot
 
-Version 0.5.0.
+Version 0.6.0.
 
 ## Requirements and what is tested
 
@@ -142,6 +144,7 @@ What is sent, and when:
 | Opening any book (always, while connected) | the book's fingerprint, so the plugin knows whether Graspium has the book and where you are in it there |
 | Opening, reading, closing a book (position sync on) | the book's fingerprint (KOReader's partial MD5 of the file, the same value KOReader's own progress sync uses) and your position: percent, page, page count, the position marker (xpointer) of the top of the screen; for a position sent later, how many seconds ago you were there |
 | Asking | the fingerprint and position as above, the mode (explain / ask / recap), the selected text and/or your typed question, the UI language code |
+| Opening a book, and after an answer (only when already online, at most once a day per book once it is there) | the book's fingerprint and the version of its wait animation the reader has, to get the book's animation |
 | Highlight sync (on) | for every highlight in the open book: text, note, chapter, start and end position marker, page, colour, creation and change time (with your time zone offset), Graspium's id for highlights that came from Graspium, which highlights you deleted, and the time of the last sync |
 | Sending a book (only after you agreed) | the unchanged EPUB file, its fingerprint, title, authors; while Graspium prepares it, the fingerprint, title, authors, file size and position |
 | Downloading your books (on) | only the requests for the list and for each file |
@@ -151,7 +154,8 @@ agree to send.
 
 Stored on the reader, in KOReader's settings folder (`settings/graspium.lua`): the token, the
 server address, the per-book position state, the list of downloaded books and what waits to be
-sent. The per-book highlight sync state is stored in the book's own KOReader metadata. These files
+sent. The books' wait animations (a few small black-and-white pictures per book, and when they
+were fetched) are in KOReader's `cache/graspium/wait/` folder; deleting it is safe. The per-book highlight sync state is stored in the book's own KOReader metadata. These files
 are plain text: anyone with access to the reader's files (for example over USB) can read the
 token. If you lose the reader, remove it in Graspium > Settings > KOReader.
 
@@ -198,6 +202,9 @@ What the automated tests cannot prove. Most uncertain first:
    grow by the size of the book.
 9. A book with more than 1,000 pages: placing Graspium highlights does not freeze the reader.
 10. With KOReader's *Progress sync* logged in and automatic: the reader is never moved twice.
+11. The wait animation (0.6.0): ask twice about a book that has one in Graspium. The second wait
+    shows the picture moving about every 0.6 s, without a flash of the whole strip and without grey
+    ghosts left around it; with a keyboard or menu over the strip it stays still.
 
 ## Reporting a security issue
 
@@ -212,7 +219,7 @@ bash tests/run.sh
 Needs `luajit`, `node`, `curl`, `zip` and `md5` (or `md5sum`). It runs a LuaJIT syntax check of
 every file and a check that every message has a German translation; unit tests of the pure modules
 (requests and replies, the download plan, the position rules, the Wi-Fi helper, the wake loop, the certificate
-name check, the size caps); the background-job loop with a simulated fork; every plugin flow
+name check, the size caps, the wait animation's checks, frame order and disk cache); the background-job loop with a simulated fork; every plugin flow
 against the mock server `tests/mock/server.mjs` (listens on 127.0.0.1 only) with KOReader stubbed;
 and the protocol check.
 
@@ -245,7 +252,8 @@ Outside KOReader, point the certificate check at a CA bundle by setting `Http.CA
 | `graspium.koplugin/graspium_api.lua` | The API client without KOReader: builds every request, reads replies and errors, SSE, the streamed multipart upload |
 | `graspium.koplugin/graspium_http.lua` | The network transport (LuaSocket/LuaSec with KOReader's timeouts, certificate and host name check, size caps; downloads streamed to `<file>.part` and renamed when complete) |
 | `graspium.koplugin/graspium_pairing.lua` | Connecting without typing: the QR code request and its polling (approve, refuse, expire, slow down), the claim file of a downloaded zip |
-| `graspium.koplugin/graspium_panel.lua` | The answer panel: half the screen, waiting state with a stepping indicator, the answer with bold and italics, errors; gestures outside it go to the book |
+| `graspium.koplugin/graspium_panel.lua` | The answer panel: half the screen, waiting state with a stepping indicator or the book's animation, the answer with bold and italics, errors; gestures outside it go to the book |
+| `graspium.koplugin/graspium_waitanim.lua` | The book's wait animation: checks the server's frames (count, PNG, size), the per-book disk cache, the ping-pong frame order, when to ask again |
 | `graspium.koplugin/graspium_rich.lua` | The answer as HTML without KOReader: the allowlist check of the server's `answer_html`, plain text as HTML, panel placement, the waiting line |
 | `graspium.koplugin/graspium_bgjob.lua` | Runs a request in a background subprocess with progress, cancel and a deadline |
 | `graspium.koplugin/graspium_library.lua` | Which Graspium books to download: already on the reader, file names, caps, free space |

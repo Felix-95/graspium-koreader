@@ -58,10 +58,11 @@ local Panel = require("graspium_panel")
 local Position = require("graspium_position")
 local Retry = require("graspium_retry")
 local Rich = require("graspium_rich")
+local Waitanim = require("graspium_waitanim")
 local Wifi = require("graspium_wifi")
 local _ = require("graspium_l10n")
 
-local VERSION = "0.5.0"
+local VERSION = "0.6.0"
 local SYNC_STATE_KEY = "graspium_sync"
 local READY_POLL_SECONDS = 5
 local READY_POLL_MAX = 72 -- 6 minutes
@@ -1072,7 +1073,7 @@ end
 -- the waiting state: the book underneath stays usable, Cancel stops the job.
 function Graspium:runAsk(q, book)
     local panel = self:openAnswerPanel(q)
-    panel:setWaiting(_("Graspium is thinking…"), _("Still working…"))
+    panel:setWaiting(_("Graspium is thinking…"), _("Still working…"), self:waitFrames(book))
     panel:show()
     local client = self:client()
     local data, err = self:request(client:askRequest{
@@ -1085,6 +1086,9 @@ function Graspium:runAsk(q, book)
         format = "rich",
     }, { wait = panel, timeouts = Http.TIMEOUTS.ask })
     if data then
+        -- After the answer is on the screen, never before it: nothing cached yet, or an animation
+        -- being made (Waitanim.needsCheck), so the next question can show it.
+        UIManager:scheduleIn(2, function() self:prefetchWaitAnimation(book) end)
         if type(data.answer) ~= "string" or data.answer:match("^%s*$") then
             return self:showPanelMessage(panel, _("Graspium sent an empty answer."), q, book, true)
         end
@@ -1574,6 +1578,78 @@ function Graspium:leaveBook()
         end
     end)
     if not ok then logger.warn("graspium: sending on close/sleep failed:", err) end
+end
+
+-- The book's wait animation (0.6.0) ------------------------------------------------------------
+
+function Graspium:waitAnimCache()
+    if not self.wait_cache then
+        self.wait_cache = Waitanim.new{
+            root = DataStorage:getDataDir() .. "/cache/graspium/wait",
+            json = json,
+            makePath = util.makePath,
+            logger = logger,
+        }
+    end
+    return self.wait_cache
+end
+
+--- The open book's cached animation as PNG paths in loop order, or nil (the dot).
+function Graspium:waitFrames(book)
+    if not (book and book.fingerprint) then return nil end
+    local ok, frames = pcall(function() return self:waitAnimCache():frames(book.fingerprint) end)
+    if not ok then
+        logger.warn("graspium: wait animation cache not readable:", frames)
+        return nil
+    end
+    return frames
+end
+
+--- Asks the server for the book's animation in the background when it is due
+-- (Waitanim.needsCheck): when a book opens and after an answer. Only when paired and already
+-- online: it never asks for Wi-Fi, never delays a question (its own coroutine and subprocess),
+-- and every failure is only logged.
+function Graspium:prefetchWaitAnimation(book)
+    if not (book and book.fingerprint and self:isPaired()) then return end
+    local key = book.fingerprint
+    self.wait_fetching = self.wait_fetching or {}
+    if self.wait_fetching[key] then return end
+    local cache = self:waitAnimCache()
+    local ok_meta, meta = pcall(cache.readMeta, cache, key)
+    if not ok_meta then meta = nil end
+    local now = os.time()
+    if not Waitanim.needsCheck(meta, now) then return end
+    -- Last, because it can be a blocking name lookup: only when a fetch is actually due.
+    if not NetworkMgr:isOnline() then return end
+    self.wait_fetching[key] = true
+    Trapper:wrap(function()
+        local ok, err = pcall(function()
+            local have = cache:frames(key) and meta and meta.version or nil
+            local data, req_err = self:request(self:client():waitAnimationRequest(key, have), { timeouts = Http.TIMEOUTS.default })
+            if not data then
+                logger.info("graspium: wait animation not fetched:", req_err and req_err.code)
+                return
+            end
+            if data.ready == true and data.unchanged == true then
+                cache:touch(key, "ready", os.time())
+            elseif data.ready == true then
+                local frames, why = Waitanim.validate(data)
+                if not frames then
+                    logger.warn("graspium: wait animation refused:", why)
+                    return
+                end
+                if not cache:store(key, data.version, frames, os.time()) then
+                    logger.warn("graspium: wait animation not written")
+                end
+            else
+                local status = type(data.status) == "string" and data.status or "none"
+                -- No animation for this book (any more): the dot. Pending or capped: keep what is cached.
+                cache:touch(key, status, os.time(), status == "none" or status == "skipped")
+            end
+        end)
+        self.wait_fetching[key] = nil
+        if not ok then logger.warn("graspium: wait animation fetch failed:", err) end
+    end)
 end
 
 -- Books, automatically --------------------------------------------------------------------------
@@ -2072,6 +2148,11 @@ function Graspium:onReaderReady()
         if self.ui.document and NetworkMgr:isOnline() then
             Trapper:wrap(function() self:onlineBookOpen() end)
         end
+    end)
+    -- The book's wait animation, apart from the catch-up so neither waits for the other.
+    UIManager:scheduleIn(5, function()
+        local open = self.ui.document and self:bookInfo()
+        if book and open and open.fingerprint == book.fingerprint then self:prefetchWaitAnimation(book) end
     end)
 end
 

@@ -34,10 +34,19 @@
 // without format the reply is the 0.4.0 one. GET /__mock/state has the last /ask body as last_ask.
 // Question "LONG" -> an answer of many paragraphs (the panel scrolls); "SLOW:<seconds>" -> answers
 // after that many seconds (the waiting state, at most 120).
+// v0.6: POST /wait-animation {fingerprint, version} -> for a known book {ready:true, version, motif,
+// size:144, frames: 4 base64 PNGs} (a stick figure waving: arm down, out, up, overhead), or
+// {ready:true, version, unchanged:true} when `version` is the current one; an unknown book is
+// {ready:false, status:"none"}. POST /__mock/config {"wait_status": "queued"} (or generating,
+// skipped, capped, none) answers {ready:false, status} instead, {"wait_version": "..."} changes the
+// version, {"wait_bad": true} sends a frame that is not a PNG. MOCK_WAIT_FRAMES_DIR=<dir> serves
+// <dir>/frame-1.png … frame-4.png instead of the drawn figure. GET /__mock/state has the count as
+// wait_requests and the last body as last_wait.
 
 import http from "node:http";
 import crypto from "node:crypto";
 import fs from "node:fs";
+import zlib from "node:zlib";
 
 const BASE = "/api/koreader/plugin/v1";
 const port = Number(process.argv[2] || process.env.PORT || 8787);
@@ -60,6 +69,80 @@ const requests = []; // log of { method, path, status }
 const positions = new Map(); // fingerprint -> { word, xpointer, updated_at_ms, source }
 const library = []; // { id, title, author, path, fingerprint, size }
 let lastAsk = null; // the last /ask body, for the tests
+let waitRequests = 0; // POST /wait-animation calls
+let lastWait = null;
+mockConfig.wait_status = null;
+mockConfig.wait_version = "2026-12-01T09:00:00.000Z";
+mockConfig.wait_bad = false;
+
+// ── The wait animation's frames: real greyscale PNGs, drawn here (no dependency) ─────────────
+const CRC_TABLE = Array.from({ length: 256 }, (_, n) => {
+  let c = n;
+  for (let k = 0; k < 8; k++) c = c & 1 ? 0xedb88320 ^ (c >>> 1) : c >>> 1;
+  return c >>> 0;
+});
+function crc32(buf) {
+  let c = 0xffffffff;
+  for (const b of buf) c = CRC_TABLE[(c ^ b) & 0xff] ^ (c >>> 8);
+  return (c ^ 0xffffffff) >>> 0;
+}
+function pngChunk(type, data) {
+  const len = Buffer.alloc(4);
+  len.writeUInt32BE(data.length);
+  const td = Buffer.concat([Buffer.from(type, "ascii"), data]);
+  const crc = Buffer.alloc(4);
+  crc.writeUInt32BE(crc32(td));
+  return Buffer.concat([len, td, crc]);
+}
+/** An 8-bit greyscale PNG of size x size from ink(x, y) -> true for black. */
+function greyPng(size, ink) {
+  const rows = [];
+  for (let y = 0; y < size; y++) {
+    const row = Buffer.alloc(size + 1); // filter byte 0, then the pixels
+    for (let x = 0; x < size; x++) row[x + 1] = ink(x, y) ? 0 : 255;
+    rows.push(row);
+  }
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(size, 0);
+  ihdr.writeUInt32BE(size, 4);
+  ihdr[8] = 8; // bit depth
+  ihdr[9] = 0; // greyscale
+  return Buffer.concat([
+    Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]),
+    pngChunk("IHDR", ihdr),
+    pngChunk("IDAT", zlib.deflateSync(Buffer.concat(rows))),
+    pngChunk("IEND", Buffer.alloc(0)),
+  ]);
+}
+function nearSegment(x, y, [ax, ay], [bx, by], r) {
+  const dx = bx - ax, dy = by - ay;
+  const t = Math.max(0, Math.min(1, ((x - ax) * dx + (y - ay) * dy) / (dx * dx + dy * dy)));
+  const px = ax + t * dx - x, py = ay + t * dy - y;
+  return px * px + py * py <= r * r;
+}
+/** Frame n (0..3) of a stick figure waving its right arm: down, out, up, overhead; legs step. */
+function figureFrame(n) {
+  const size = 144;
+  const shoulder = [76, 54];
+  const angle = [-1.15, -0.1, 0.6, 1.05][n]; // radians above the horizontal
+  const hand = [shoulder[0] + 40 * Math.cos(angle), shoulder[1] - 40 * Math.sin(angle)];
+  const stride = [14, 20, 14, 7][n];
+  return greyPng(size, (x, y) => {
+    const head = (x - 72) ** 2 + (y - 30) ** 2;
+    if (head <= 14 * 14 && head >= 9 * 9) return true; // head ring
+    if (nearSegment(x, y, [72, 44], [72, 92], 4)) return true; // body
+    if (nearSegment(x, y, shoulder, hand, 4)) return true; // waving arm
+    if (nearSegment(x, y, [68, 54], [48, 82], 4)) return true; // other arm, still
+    if (nearSegment(x, y, [72, 92], [72 - stride, 128], 4)) return true; // legs
+    if (nearSegment(x, y, [72, 92], [72 + stride, 128], 4)) return true;
+    return y >= 132 && y <= 135 && x >= 30 && x <= 114; // the ground
+  });
+}
+const waitFrames = (() => {
+  const dir = process.env.MOCK_WAIT_FRAMES_DIR;
+  if (dir) return [1, 2, 3, 4].map((n) => fs.readFileSync(`${dir}/frame-${n}.png`).toString("base64"));
+  return [0, 1, 2, 3].map((n) => figureFrame(n).toString("base64"));
+})();
 let lastPositionMs = 0;
 function nextMs() {
   lastPositionMs = Math.max(Date.now(), lastPositionMs + 1);
@@ -176,7 +259,7 @@ async function handle(req, res) {
       tokens: [...tokens.values()], books: Object.fromEntries(books), uploads,
       highlights: Object.fromEntries([...highlights].map(([k, v]) => [k, [...v.values()]])), requests, last_ask: lastAsk,
       positions: Object.fromEntries(positions), library: library.map(({ bytes: _b, ...b }) => b),
-      deviceRequests, claims: Object.fromEntries(claims),
+      deviceRequests, claims: Object.fromEntries(claims), wait_requests: waitRequests, last_wait: lastWait,
     });
   }
   if (path === "/__mock/device" && req.method === "POST") {
@@ -393,6 +476,19 @@ async function handle(req, res) {
     const reply = { answer, book_title: book.title, position_page_label: label };
     if (body.format === "rich") reply.answer_html = richHtml(markdown);
     return send(res, 200, reply);
+  }
+  if (route === "/wait-animation" && req.method === "POST") {
+    waitRequests += 1;
+    lastWait = body;
+    if (!body || typeof body.fingerprint !== "string" || !/^[0-9a-fA-F]{32}$/.test(body.fingerprint)) {
+      return fail(res, 400, "bad_request", "The request was not understood. Update the Graspium plugin.");
+    }
+    if (!books.has(body.fingerprint.toLowerCase())) return send(res, 200, { ready: false, status: "none" });
+    if (mockConfig.wait_status) return send(res, 200, { ready: false, status: mockConfig.wait_status });
+    const version = mockConfig.wait_version;
+    if (body.version === version) return send(res, 200, { ready: true, version, unchanged: true });
+    const frames = mockConfig.wait_bad ? [waitFrames[0], Buffer.from("not a png at all").toString("base64"), waitFrames[2], waitFrames[3]] : waitFrames;
+    return send(res, 200, { ready: true, version, motif: "waving figure", size: 144, frames });
   }
   if (route === "/books" && req.method === "POST") {
     if (!ctype.startsWith("multipart/form-data")) return fail(res, 400, "bad_request", "Send the book as multipart/form-data.");

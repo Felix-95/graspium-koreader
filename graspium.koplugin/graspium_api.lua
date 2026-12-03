@@ -463,6 +463,16 @@ function Client:askRequest(q)
     })
 end
 
+--- The book's wait animation (0.6.0): `version` is the one the reader has cached (or nil); the
+-- server answers {ready:true, version, motif, size, frames}, {ready:true, version, unchanged:true}
+-- or {ready:false, status}.
+function Client:waitAnimationRequest(fingerprint, version)
+    return self:jsonRequest("POST", "/wait-animation", {
+        fingerprint = fingerprint,
+        version = nn(version),
+    })
+end
+
 --- book = { fingerprint, title, authors, path, size, filename }
 function Client:uploadRequest(book)
     local mp = M.multipart({

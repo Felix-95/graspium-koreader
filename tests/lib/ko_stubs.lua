@@ -86,7 +86,8 @@ function S.install(opts)
     end
     preload("ui/widget/container/widgetcontainer", WidgetContainer)
 
-    preload("datastorage", { getSettingsDir = function() return tmpdir end })
+    S.datadir = S.home .. "-data"
+    preload("datastorage", { getSettingsDir = function() return tmpdir end, getDataDir = function() return S.datadir end })
     S.seamless = true
     preload("device", {
         model = "Kobo_spaBW",
@@ -112,8 +113,8 @@ function S.install(opts)
         o.states = {}
         return setmetatable(o, Panel)
     end
-    function Panel:setWaiting(text, slow_text)
-        self.state, self.text, self.slow_text = "waiting", text, slow_text
+    function Panel:setWaiting(text, slow_text, frames)
+        self.state, self.text, self.slow_text, self.frames = "waiting", text, slow_text, frames
         table.insert(self.states, "waiting")
         self.buttons_table = { { { text = "Cancel", callback = function() self:cancel() end } } }
     end

@@ -120,7 +120,7 @@ T.test("pairing stores the token and shows the account", function()
     T.eq(items[1].text_func(), "Connected as f***@example.com", "same menu entry now shows the account")
     local _, state = mock("GET", "/__mock/state")
     T.eq(state.tokens[1].device_model, "Kobo_spaBW")
-    T.eq(state.tokens[1].plugin_version, "0.5.0")
+    T.eq(state.tokens[1].plugin_version, "0.6.0")
     -- One code is all: the library downloaded right after pairing, nothing switched on.
     local got = home_book("Library Book One - Lib Author.epub")
     T.ok(got, "the Graspium book was downloaded into <home>/Graspium")
@@ -286,6 +286,127 @@ T.test("Cancel while waiting stops the question and closes the panel", function(
     T.ok(panel_ref.closed, "panel closed")
     T.ok(S.notifications[#S.notifications] ~= "Cancelled", "no toast for the reader's own cancel")
     T.eq(plugin.answer_panel, nil)
+end)
+
+-- The book's wait animation (0.6.0) ----------------------------------------------------------------
+
+local Waitanim = require("graspium_waitanim")
+local function wait_state()
+    local _, state = mock("GET", "/__mock/state")
+    return state
+end
+local function read_all(path)
+    local f = io.open(path, "rb")
+    if not f then return nil end
+    local s = f:read("*a")
+    f:close()
+    return s
+end
+
+T.test("0.6.0: no animation cached is the dot; after the answer it is fetched, the next question shows it", function()
+    S.reset()
+    local before = wait_state().wait_requests
+    plugin:ask{ mode = "recap" }
+    local panel = S.last("AnswerPanel")
+    T.eq(panel.states[1], "waiting")
+    T.eq(panel.frames, nil, "nothing cached: the dot")
+    T.eq(panel.state, "answer")
+    T.eq(wait_state().wait_requests, before, "not fetched before the answer")
+    S.runScheduled() -- 2 s after the answer
+    local st = wait_state()
+    T.eq(st.wait_requests, before + 1, "fetched once, after the answer")
+    T.eq(st.last_wait.fingerprint, fingerprint)
+    T.ok(st.last_wait.version == nil or st.last_wait.version == json.null, "no version cached yet")
+    local paths = plugin:waitAnimCache():frames(fingerprint)
+    T.eq(#paths, 4)
+    T.contains(paths[1], S.datadir .. "/cache/graspium/wait/" .. fingerprint .. "/frame-1.png")
+    T.eq(plugin:waitAnimCache():readMeta(fingerprint).version, "2026-12-01T09:00:00.000Z")
+    S.reset()
+    plugin:ask{ mode = "recap" }
+    panel = S.last("AnswerPanel")
+    T.eq(#panel.frames, 4, "the next question waits with the book's animation")
+    for _, path in ipairs(panel.frames) do
+        T.eq(read_all(path):sub(1, 8), Waitanim.PNG_SIGNATURE, "a PNG on disk")
+    end
+    T.ok(read_all(panel.frames[1]) ~= read_all(panel.frames[2]), "frames differ")
+    S.runScheduled()
+    T.eq(wait_state().wait_requests, before + 1, "cached and fresh: not asked again")
+end)
+
+T.test("0.6.0: a day later it asks with its version; unchanged keeps the frames", function()
+    S.reset()
+    local cache = plugin:waitAnimCache()
+    local meta = cache:readMeta(fingerprint)
+    meta.checked_at = os.time() - Waitanim.RECHECK_SECONDS - 1
+    cache:writeMeta(fingerprint, meta)
+    local before = wait_state().wait_requests
+    plugin:prefetchWaitAnimation(plugin:bookInfo())
+    local st = wait_state()
+    T.eq(st.wait_requests, before + 1)
+    T.eq(st.last_wait.version, "2026-12-01T09:00:00.000Z")
+    T.eq(cache:readMeta(fingerprint).status, "ready")
+    T.ok(os.time() - cache:readMeta(fingerprint).checked_at < 5, "checked now")
+    T.eq(#cache:frames(fingerprint), 4)
+end)
+
+T.test("0.6.0: offline it never asks and never prompts for Wi-Fi", function()
+    S.reset()
+    local cache = plugin:waitAnimCache()
+    cache:touch(fingerprint, "queued", os.time()) -- due
+    local before, prompts, ons = wait_state().wait_requests, S.wifi_prompts, S.wifi_turn_ons
+    S.online = false
+    plugin:prefetchWaitAnimation(plugin:bookInfo())
+    plugin:ask{ mode = "recap" }
+    S.runScheduled()
+    S.online = true
+    T.eq(wait_state().wait_requests, before, "no request")
+    T.eq(S.wifi_turn_ons, ons, "Wi-Fi never turned on for it")
+    T.eq(S.wifi_prompts, prompts + 1, "only the question itself asked for Wi-Fi")
+    S.wifi_prompts = prompts -- a later test counts the prompts from zero
+end)
+
+T.test("0.6.0: queued is the dot and looks again after the next answer; a bad frame is refused", function()
+    S.reset()
+    local cache = plugin:waitAnimCache()
+    mock("POST", "/__mock/config", { wait_status = "none" })
+    plugin:prefetchWaitAnimation(plugin:bookInfo()) -- due since the offline test
+    T.eq(cache:frames(fingerprint), nil, "no animation any more: the dot")
+    cache:touch(fingerprint, "queued", os.time())
+    mock("POST", "/__mock/config", { wait_status = "queued" })
+    plugin:ask{ mode = "recap" }
+    T.eq(S.last("AnswerPanel").frames, nil)
+    S.runScheduled()
+    T.eq(cache:readMeta(fingerprint).status, "queued")
+    mock("POST", "/__mock/config", { wait_status = json.null, wait_bad = true })
+    S.reset()
+    plugin:ask{ mode = "recap" }
+    S.runScheduled()
+    T.eq(cache:frames(fingerprint), nil, "a reply with a frame that is not a PNG writes nothing")
+    T.eq(cache:readMeta(fingerprint).status, "queued", "and is asked about again")
+    mock("POST", "/__mock/config", { wait_bad = false })
+    S.reset()
+    plugin:ask{ mode = "recap" }
+    S.runScheduled()
+    T.eq(#cache:frames(fingerprint), 4, "generated meanwhile: here after the next answer")
+    S.reset()
+    plugin:ask{ mode = "recap" }
+    T.eq(#S.last("AnswerPanel").frames, 4)
+end)
+
+T.test("0.6.0: opening a book looks for its animation 5 s later, in the background", function()
+    S.reset()
+    local cache = plugin:waitAnimCache()
+    cache:touch(fingerprint, "generating", os.time())
+    local before = wait_state().wait_requests
+    plugin:onReaderReady()
+    local at5
+    for _, t in ipairs(S.scheduled) do if t.sec == 5 then at5 = t.fn end end
+    T.ok(at5, "scheduled 5 s after the book opened")
+    T.eq(wait_state().wait_requests, before, "nothing at open itself")
+    at5()
+    T.eq(wait_state().wait_requests, before + 1)
+    T.eq(cache:readMeta(fingerprint).status, "ready")
+    S.reset()
 end)
 
 T.test("The story so far", function()

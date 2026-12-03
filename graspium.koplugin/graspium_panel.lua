@@ -13,7 +13,10 @@ One panel per question, on the side of the screen away from the selected passage
 
   waiting   a strip two lines high: a sentence, a dot stepping once a second, Cancel. It is small
             on purpose: KOReader turns whole pages, so a half-screen panel would hide half of
-            every page turned while waiting.
+            every page turned while waiting. From 0.6.0, when the book's own animation is cached
+            (graspium_waitanim.lua), its frames take the dot's place: a small black-and-white
+            picture left of the sentence, one frame every Waitanim.FRAME_SECONDS in ping-pong
+            order, each step a fast refresh of the picture's rectangle only.
   answer    half the screen (more for the recap): what was asked as the title, the page as the
             subtitle, the answer with bold and italics (KOReader's MuPDF HTML widget), scrollable,
             buttons below. Or a message (an error) with its buttons.
@@ -40,6 +43,8 @@ local FrameContainer = require("ui/widget/container/framecontainer")
 local Geom = require("ui/geometry")
 local HorizontalGroup = require("ui/widget/horizontalgroup")
 local HorizontalSpan = require("ui/widget/horizontalspan")
+local ImageWidget = require("ui/widget/imagewidget")
+local RenderImage = require("ui/renderimage")
 local Button = require("ui/widget/button")
 local InputContainer = require("ui/widget/container/inputcontainer")
 local LeftContainer = require("ui/widget/container/leftcontainer")
@@ -52,6 +57,7 @@ local VerticalGroup = require("ui/widget/verticalgroup")
 local VerticalSpan = require("ui/widget/verticalspan")
 local logger = require("logger")
 local Rich = require("graspium_rich")
+local Waitanim = require("graspium_waitanim")
 local _ = require("graspium_l10n")
 local Screen = Device.screen
 
@@ -187,12 +193,15 @@ end
 -- States -----------------------------------------------------------------------------------------------
 
 --- The waiting state: a strip with `text`, the stepping dot and Cancel. After
--- Rich.SLOW_SECONDS the text becomes `slow_text`.
-function Panel:setWaiting(text, slow_text)
+-- Rich.SLOW_SECONDS the text becomes `slow_text`. `frames`: the book's animation as PNG paths in
+-- loop order (graspium_waitanim Cache:frames), shown instead of the dot; nil for the dot.
+function Panel:setWaiting(text, slow_text, frames)
     self.state = "waiting"
     self.started = os.time()
     self.step = 0
     self.wait_text, self.slow_text, self.is_slow = text or "", slow_text, false
+    self:_freeAnim()
+    if type(frames) == "table" and #frames >= Waitanim.MIN_FRAMES then self.anim_files = frames end
     self:_setHeight(math.max(math.floor(self.screen_h * self.strip_ratio), Screen:scaleBySize(70)))
     self:_layoutStrip()
     self:_scheduleTick()
@@ -211,7 +220,8 @@ function Panel:_layoutStrip()
         show_parent = self,
     }
     local text_w = inner_w - self.cancel_button:getSize().w - 3 * pad
-    self.ticker = TextWidget:new{ text = Rich.waitLine(self.step), face = face }
+    self.ticker = self.anim_files and self:_animFrame(self.step, inner_h - 2 * Size.padding.default)
+        or TextWidget:new{ text = Rich.waitLine(self.step), face = face }
     -- A frame records where it was painted: the region of each tick's refresh.
     self.ticker_frame = FrameContainer:new{ padding = 0, margin = 0, bordersize = 0, self.ticker }
     local ticker_w = self.ticker:getSize().w
@@ -247,6 +257,59 @@ function Panel:_layoutStrip()
     self:_replace(self.frame)
 end
 
+--- The animation's frame for tick `step` as an ImageWidget, `size` px square at most. The frames
+-- are decoded once per waiting state and swapped, never re-read per tick. Nil (and the dot from
+-- then on) when a frame cannot be decoded.
+--
+-- The frames are pure black and white. KOReader's own image scaling (MuPDF) would smooth them
+-- into greys, which e-ink shows as ghosts under the fast refresh, so they are decoded at their
+-- own size and, only where the strip is smaller than a frame, scaled here with the blitbuffer's
+-- nearest-neighbour `scale`, which keeps every pixel black or white. Never scaled up.
+function Panel:_animFrame(step, size)
+    local files = self.anim_files
+    if not files then return nil end
+    if not self.anim_widgets then
+        local widgets = {}
+        local ok, err = pcall(function()
+            for i, file in ipairs(files) do
+                local bb = RenderImage:renderImageFile(file, false)
+                if not bb then error("frame " .. i .. " not decoded") end
+                local edge = math.max(math.min(math.floor(size), bb:getWidth(), bb:getHeight()), Screen:scaleBySize(16))
+                if bb:getWidth() ~= edge or bb:getHeight() ~= edge then
+                    local scaled = bb:scale(edge, edge)
+                    bb:free()
+                    bb = scaled
+                end
+                widgets[i] = ImageWidget:new{
+                    image = bb,
+                    -- The panel frees it (_freeAnim): a strip rebuilt for "Still working…" frees
+                    -- its old widget tree, and the same frame must still paint in the new one.
+                    image_disposable = false,
+                    original_in_nightmode = false, -- inverted with the strip in night mode
+                }
+            end
+        end)
+        if not ok then
+            logger.warn("graspium: wait animation not shown, using the dot:", err)
+            for _, w in ipairs(widgets) do pcall(function() w:free(); w.image:free() end) end
+            self.anim_files = nil
+            return nil
+        end
+        self.anim_widgets = widgets
+    end
+    return self.anim_widgets[Waitanim.frameAt(step, #self.anim_widgets)]
+end
+
+function Panel:_freeAnim()
+    for _, w in ipairs(self.anim_widgets or {}) do
+        pcall(function()
+            w:free()
+            if w.image then w.image:free() end
+        end)
+    end
+    self.anim_widgets, self.anim_files = nil, nil
+end
+
 function Panel:_scheduleTick()
     if self._tick then UIManager:unschedule(self._tick) end
     self._tick = function()
@@ -258,9 +321,16 @@ function Panel:_scheduleTick()
             self:_layoutStrip()
             if self:_isOnTop() then self:_refresh("ui") end
         else
-            self.ticker:setText(Rich.waitLine(self.step))
-            -- Only the dots, with the fast waveform: no flash. Not while something covers the
-            -- strip (the keyboard of a next question, a menu): it would flicker through it.
+            if self.anim_widgets then
+                -- Swap the picture in place: same size, same place, only its pixels change.
+                self.ticker = self.anim_widgets[Waitanim.frameAt(self.step, #self.anim_widgets)]
+                self.ticker_frame[1] = self.ticker
+            else
+                self.ticker:setText(Rich.waitLine(self.step))
+            end
+            -- Only the dots (or the picture), with the fast waveform: no flash. Not while
+            -- something covers the strip (the keyboard of a next question, a menu): it would
+            -- flicker through it.
             local d = self.ticker_frame.dimen
             if self:_isOnTop() then
                 if d and d.w and d.w > 0 then
@@ -273,7 +343,7 @@ function Panel:_scheduleTick()
         end
         self:_scheduleTick()
     end
-    UIManager:scheduleIn(Rich.TICK_SECONDS, self._tick)
+    UIManager:scheduleIn(self.anim_widgets and Waitanim.FRAME_SECONDS or Rich.TICK_SECONDS, self._tick)
 end
 
 --- The answer. html: the body (graspium_rich.body), plain: the same as text for a KOReader
@@ -281,6 +351,7 @@ end
 function Panel:showAnswer(title, subtitle, html, plain, buttons)
     self.title, self.subtitle = title or self.title, subtitle
     local grows = self.state ~= "answer"
+    self:_freeAnim()
     self.state = "answer"
     self.answer = { title = self.title, subtitle = subtitle, html = html, plain = plain }
     if grows then self:_setHeight(math.floor(self.screen_h * self.height_ratio)) end
@@ -320,6 +391,7 @@ end
 --- A sentence in place of the answer (an error), with the given buttons.
 function Panel:showMessage(title, text, buttons)
     self.title, self.subtitle = title or self.title, nil
+    self:_freeAnim()
     self.state = "message"
     self:_setHeight(math.floor(self.screen_h * 0.3))
     self:_layout(function(w, h)
@@ -375,6 +447,7 @@ function Panel:onCloseWidget()
         UIManager:unschedule(self._tick)
         self._tick = nil
     end
+    self:_freeAnim()
     self.closed = true
     self.shown = false
     -- Closed by anything while a request runs (the book closed): the request is cancelled.

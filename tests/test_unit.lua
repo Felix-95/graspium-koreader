@@ -1163,4 +1163,134 @@ T.test("rich: the panel goes where it does not cover the selection", function()
     T.eq(Rich.boxSpan({}), nil)
 end)
 
+print("The wait animation (graspium_waitanim, 0.6.0)")
+
+local Wait = require("graspium_waitanim")
+-- A PNG's first 24 bytes: signature, IHDR length, "IHDR", width, height (big-endian).
+local function png_head(w, h)
+    local function be32(n) return string.char(math.floor(n / 16777216) % 256, math.floor(n / 65536) % 256, math.floor(n / 256) % 256, n % 256) end
+    return Wait.PNG_SIGNATURE .. be32(13) .. "IHDR" .. be32(w) .. be32(h)
+end
+local PNG = png_head(144, 144)
+
+-- Standard base64 for the tests (the module only decodes).
+local function b64(s)
+    local A = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/"
+    return ((s:gsub(".", function(c)
+        local r, byte = "", c:byte()
+        for i = 8, 1, -1 do r = r .. (byte % 2 ^ i - byte % 2 ^ (i - 1) > 0 and "1" or "0") end
+        return r
+    end) .. "0000"):gsub("%d%d%d?%d?%d?%d?", function(x)
+        if #x < 6 then return "" end
+        local c = 0
+        for i = 1, 6 do c = c + (x:sub(i, i) == "1" and 2 ^ (6 - i) or 0) end
+        return A:sub(c + 1, c + 1)
+    end) .. ({ "", "==", "=" })[#s % 3 + 1])
+end
+
+T.test("waitanim: ping-pong frame order and the frame per tick", function()
+    T.eq(table.concat(Wait.frameOrder(4), ","), "1,2,3,4,3,2")
+    T.eq(table.concat(Wait.frameOrder(3), ","), "1,2,3,2")
+    T.eq(table.concat(Wait.frameOrder(2), ","), "1,2")
+    T.eq(#Wait.frameOrder(0), 0)
+    local seen = {}
+    for step = 0, 11 do seen[#seen + 1] = Wait.frameAt(step, 4) end
+    T.eq(table.concat(seen, ","), "1,2,3,4,3,2,1,2,3,4,3,2")
+    T.eq(Wait.frameAt(-3, 4), 1)
+    T.eq(Wait.frameAt(nil, 2), 1)
+    T.eq(Wait.frameAt(5, 0), nil)
+    T.ok(Wait.FRAME_SECONDS > 0 and Wait.FRAME_SECONDS < 2, "one tunable frame time")
+end)
+
+T.test("waitanim: the cache key keeps only [A-Za-z0-9_-]", function()
+    T.eq(Wait.sanitizeKey("0123456789abcdef0123456789ABCDEF"), "0123456789abcdef0123456789ABCDEF")
+    T.eq(Wait.sanitizeKey("../../etc/passwd"), "etcpasswd")
+    T.eq(Wait.sanitizeKey("a/b c_d-e"), "abc_d-e")
+    T.eq(Wait.sanitizeKey("../"), nil)
+    T.eq(Wait.sanitizeKey(nil), nil)
+    T.eq(#Wait.sanitizeKey(string.rep("x", 200)), Wait.MAX_KEY)
+end)
+
+T.test("waitanim: base64 decodes what a standard encoder wrote, and refuses junk", function()
+    for _, s in ipairs({ "", "a", "ab", "abc", "abcd", PNG .. "\0\255\128 tail" }) do
+        T.eq(Wait.base64decode(b64(s)), s, "round trip of " .. #s .. " bytes")
+    end
+    T.eq(Wait.base64decode("TWFu"), "Man")
+    T.eq(Wait.base64decode("TWE="), "Ma")
+    T.eq(Wait.base64decode("TW E=\n"), "Ma", "whitespace ignored")
+    T.eq(Wait.base64decode("TW$="), nil)
+    T.eq(Wait.base64decode("T==="), nil)
+    T.eq(Wait.base64decode("T"), nil)
+    T.eq(Wait.base64decode(nil), nil)
+end)
+
+T.test("waitanim: a reply passes with a version and 2..8 PNG frames under 64 KB", function()
+    local png = b64(PNG .. "frame")
+    local frames, why = Wait.validate({ ready = true, version = "v1", frames = { png, png, png, png } })
+    T.ok(frames, why)
+    T.eq(#frames, 4)
+    T.eq(frames[1], PNG .. "frame")
+    T.eq(select(2, Wait.validate({ ready = false, status = "queued" })), "not ready")
+    T.eq(select(2, Wait.validate({ ready = true, frames = { png, png } })), "no version")
+    T.eq(select(2, Wait.validate({ ready = true, version = "v", frames = { png } })), "frame count")
+    T.eq(select(2, Wait.validate({ ready = true, version = "v", frames = { png, png, png, png, png, png, png, png, png } })), "frame count")
+    T.eq(select(2, Wait.validate({ ready = true, version = "v", frames = { png, b64("GIF89a") } })), "frame 2 not a PNG")
+    T.eq(select(2, Wait.validate({ ready = true, version = "v", frames = { png, "%%%" } })), "frame 2 not base64")
+    local big = b64(PNG .. string.rep("x", Wait.MAX_FRAME_BYTES))
+    T.eq(select(2, Wait.validate({ ready = true, version = "v", frames = { png, big } })), "frame 2 too large")
+    T.eq(select(2, Wait.validate({ ready = true, version = "v", frames = { png, 7 } })), "frame 2 too large")
+    -- A small file that declares a huge canvas is refused before anything decodes it.
+    T.eq(select(2, Wait.validate({ ready = true, version = "v", frames = { png, b64(png_head(20000, 20000)) } })), "frame 2 dimensions")
+    T.eq(select(2, Wait.validate({ ready = true, version = "v", frames = { png, b64(png_head(0, 144)) } })), "frame 2 dimensions")
+    T.eq(select(2, Wait.validate({ ready = true, version = "v", frames = { png, b64(Wait.PNG_SIGNATURE .. "short") } })), "frame 2 dimensions")
+    T.ok(Wait.validate({ ready = true, version = "v", frames = { png, b64(png_head(Wait.MAX_FRAME_EDGE, 1)) } }))
+end)
+
+T.test("waitanim: when to ask the server again", function()
+    local now = 1000000
+    T.ok(Wait.needsCheck(nil, now), "never asked")
+    T.ok(not Wait.needsCheck({ checked_at = now - 60, status = "ready" }, now), "cached, checked a minute ago")
+    T.ok(Wait.needsCheck({ checked_at = now - Wait.RECHECK_SECONDS, status = "ready" }, now), "a day later")
+    T.ok(Wait.needsCheck({ checked_at = now - 5, status = "queued" }, now), "queued: on the next question")
+    T.ok(Wait.needsCheck({ checked_at = now - 5, status = "generating" }, now))
+    T.ok(not Wait.needsCheck({ checked_at = now - 5, status = "capped" }, now))
+    T.ok(not Wait.needsCheck({ checked_at = now - 5, status = "none" }, now))
+end)
+
+T.test("waitanim: the disk cache stores, reads back, and stays inside its folder", function()
+    local tmp = (os.getenv("GRASPIUM_TEST_TMP") or "/tmp") .. "/waitanim-" .. os.time() .. "-" .. math.random(1000, 9999)
+    local cache = Wait.new{ root = tmp .. "/wait/", json = json, makePath = function(d) os.execute("mkdir -p '" .. d .. "'") end }
+    local key = "0123456789abcdef0123456789abcdef"
+    T.eq(cache:frames(key), nil)
+    T.eq(cache:readMeta(key), nil)
+    T.ok(cache:store(key, "v1", { PNG .. "1", PNG .. "2", PNG .. "3", PNG .. "4" }, 500))
+    local paths = cache:frames(key)
+    T.eq(#paths, 4)
+    T.eq(paths[3], tmp .. "/wait/" .. key .. "/frame-3.png")
+    local meta = cache:readMeta(key)
+    T.eq(meta.version, "v1")
+    T.eq(meta.checked_at, 500)
+    T.eq(meta.frames, 4)
+    T.ok(not io.open(paths[1] .. ".part", "rb"), "no partial file left")
+    -- A shorter loop replaces it; the extra frames go.
+    T.ok(cache:store(key, "v2", { PNG .. "a", PNG .. "b" }, 600))
+    T.eq(#cache:frames(key), 2)
+    T.ok(not io.open(tmp .. "/wait/" .. key .. "/frame-3.png", "rb"), "frame 3 removed")
+    -- A look without frames: the time and status are kept, the frames too unless dropped.
+    T.ok(cache:touch(key, "capped", 700))
+    T.eq(cache:readMeta(key).status, "capped")
+    T.eq(#cache:frames(key), 2)
+    T.ok(cache:touch(key, "none", 800, true))
+    T.eq(cache:frames(key), nil)
+    -- A frame file that is not a PNG any more: no animation, not a broken one.
+    T.ok(cache:store(key, "v3", { PNG .. "1", PNG .. "2" }, 900))
+    local f = io.open(tmp .. "/wait/" .. key .. "/frame-2.png", "wb"); f:write("junk"); f:close()
+    T.eq(cache:frames(key), nil)
+    -- A hostile key ends up as a plain folder name under the root.
+    T.eq(cache:dir("../../x"), tmp .. "/wait/x")
+    T.eq(cache:dir("/"), nil)
+    T.ok(not cache:store("/", "v", { PNG, PNG }), "nothing written without a usable key")
+    T.ok(not cache:store(key, "v", { PNG }), "one frame is not a loop")
+end)
+
 T.done("unit tests")
