@@ -63,12 +63,13 @@ local de = {
     ["Connect this reader to Graspium first: Graspium > Connect to Graspium…"] =
         "Verbinde diesen Reader zuerst mit Graspium: Graspium > Mit Graspium verbinden…",
     ["Open a book first"] = "Öffne zuerst ein Buch",
-    ["Asking Graspium…\n\nThis can take up to a minute. Tap to cancel."] =
-        "Frage Graspium…\n\nDas kann bis zu einer Minute dauern. Tippen zum Abbrechen.",
+    ["Graspium is thinking…"] = "Graspium denkt nach…",
+    ["Still working…"] = "Dauert noch…",
+    ["Try again"] = "Nochmal versuchen",
+    ["Saved ✓"] = "Gespeichert ✓",
     ["Graspium explains"] = "Graspium erklärt",
     ["Graspium answers"] = "Graspium antwortet",
     ["Save as note"] = "Als Notiz speichern",
-    ["Saved as a note on the highlight"] = "Als Notiz an der Markierung gespeichert",
     ["The selection is gone, so the note could not be saved."] =
         "Die Auswahl ist nicht mehr da, die Notiz konnte nicht gespeichert werden.",
     ["Graspium does not have “%1” yet.\n\nSend this book to Graspium? The unchanged file (%2) is uploaded to your Graspium library, then your question is answered."] =
@@ -110,7 +111,7 @@ local de = {
         "Graspium hatte ein Problem beim Antworten. Bitte versuch es später noch einmal.",
     ["Graspium sent an answer the plugin could not read"] =
         "Graspium hat eine Antwort geschickt, die das Plugin nicht lesen konnte",
-    ["Graspium answered with an empty text"] = "Graspium hat mit einem leeren Text geantwortet",
+    ["Graspium sent an empty answer."] = "Graspium hat eine leere Antwort geschickt.",
     ["Question"] = "Frage",
     ["A highlight sync is already running. Try again in a moment."] =
         "Markierungen werden gerade schon synchronisiert. Versuch es gleich noch einmal.",

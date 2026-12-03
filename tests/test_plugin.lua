@@ -120,7 +120,7 @@ T.test("pairing stores the token and shows the account", function()
     T.eq(items[1].text_func(), "Connected as f***@example.com", "same menu entry now shows the account")
     local _, state = mock("GET", "/__mock/state")
     T.eq(state.tokens[1].device_model, "Kobo_spaBW")
-    T.eq(state.tokens[1].plugin_version, "0.4.0")
+    T.eq(state.tokens[1].plugin_version, "0.5.0")
     -- One code is all: the library downloaded right after pairing, nothing switched on.
     local got = home_book("Library Book One - Lib Author.epub")
     T.ok(got, "the Graspium book was downloaded into <home>/Graspium")
@@ -161,9 +161,9 @@ T.test("select text > Ask Graspium > Explain: unknown book is sent, then answere
     T.contains(confirm.text, "Plugin Test Book")
     T.contains(confirm.text, "KB")
     confirm.ok_callback()
-    local viewer = S.last("TextViewer")
+    local viewer = S.last("AnswerPanel")
     T.ok(viewer, "answer shown")
-    T.eq(viewer.title, "Graspium explains")
+    T.eq(viewer.title, "“a ledger of salt”", "the passage is the panel's title")
     T.contains(viewer.text, 'Here "a ledger of salt" means')
     T.contains(viewer.text, "(page 30 of 120)")
     T.ok(curl.stats.chunks >= 3 and curl.stats.max_chunk <= 65536, "streamed in chunks")
@@ -194,7 +194,7 @@ T.test("Save as note creates the highlight with the answer as note", function()
     -- Re-run explain (book known now) to get a fresh viewer.
     ui.highlight.buttons["12_graspium"](selection_this).callback()
     S.button(S.last("ButtonDialog"), "Explain this").callback()
-    local viewer = S.last("TextViewer")
+    local viewer = S.last("AnswerPanel")
     S.button(viewer, "Save as note").callback()
     T.eq(#ui.annotation.annotations, viewer_before + 1)
     local item = ui.annotation.annotations[#ui.annotation.annotations]
@@ -206,7 +206,8 @@ T.test("Save as note creates the highlight with the answer as note", function()
     local ev = S.events[#S.events]
     T.eq(ev.name, "AnnotationsModified")
     T.eq(ev.args[1].nb_notes_added, 1)
-    T.eq(S.notifications[#S.notifications], "Saved as a note on the highlight")
+    T.eq(S.button(viewer, "Saved ✓").enabled, false, "the button says it is saved")
+    T.ok(not viewer.closed, "the answer stays open after saving")
     T.eq(plugin.annotations_dirty, true)
 end)
 
@@ -218,7 +219,7 @@ T.test("Saving again appends to the note of the same highlight", function()
     local input = S.last("InputDialog")
     input._typed = "Why salt?"
     S.button(input, "Ask").callback()
-    local viewer = S.last("TextViewer")
+    local viewer = S.last("AnswerPanel")
     T.contains(viewer.text, "Question: Why salt?")
     S.button(viewer, "Save as note").callback()
     T.eq(#ui.annotation.annotations, n)
@@ -236,9 +237,55 @@ T.test("Ask about this book (no selection) has no Save as note button", function
     T.eq(S.last("InfoMessage").text, "Please type a question")
     input._typed = "Who is the keeper?"
     S.button(input, "Ask").callback()
-    local viewer = S.last("TextViewer")
-    T.eq(viewer.title, "Graspium answers")
+    local viewer = S.last("AnswerPanel")
+    T.eq(viewer.title, "Who is the keeper?", "the question is the panel's title")
     T.ok(not pcall(S.button, viewer, "Save as note"))
+end)
+
+T.test("0.5.0 asks for the rich format and shows bold and italics; Save as note stays plain", function()
+    S.reset()
+    ui.highlight.buttons["12_graspium"](selection_this).callback()
+    S.button(S.last("ButtonDialog"), "Ask a question…").callback()
+    local input = S.last("InputDialog")
+    input._typed = "RICH"
+    S.button(input, "Ask").callback()
+    local _, state = mock("GET", "/__mock/state")
+    T.eq(state.last_ask.format, "rich")
+    local panel = S.last("AnswerPanel")
+    T.eq(panel.states[1], "waiting", "the panel waits first")
+    T.eq(panel.state, "answer")
+    T.contains(panel.html, "<b>Santiago</b> has gone <i>eighty-four days</i>")
+    T.eq(panel.title, "RICH", "the question is the title")
+    T.eq(panel.subtitle, "page 30 of 120", "the page is the subtitle")
+    T.ok(not panel.html:find("Question", 1, true), "the body is the answer only")
+    T.ok(not panel.text:find("<b>", 1, true) and not panel.text:find("**", 1, true), "plain text has no markup")
+    local n = #ui.annotation.annotations
+    S.button(panel, "Save as note").callback()
+    T.ok(not panel.closed, "Save as note keeps the answer open")
+    local note = ui.annotation.annotations[n].note
+    T.contains(note, "Santiago has gone eighty-four days without a fish.")
+    T.ok(not note:find("<", 1, true) and not note:find("*", 1, true), "the note is plain text")
+end)
+
+T.test("Cancel while waiting stops the question and closes the panel", function()
+    S.reset()
+    local panel_ref
+    -- Background jobs run inline in the tests: cancel through the trap as a tap would.
+    local Bgjob = require("graspium_bgjob")
+    local run = Bgjob.run
+    Bgjob.run = function(_task, opts)
+        panel_ref = opts.trap
+        T.eq(panel_ref.state, "waiting")
+        local cancelled = false
+        panel_ref:setDismissCallback(function() cancelled = true end)
+        panel_ref:cancel()
+        return cancelled and "cancelled" or "done", nil
+    end
+    plugin:ask{ mode = "recap" }
+    Bgjob.run = run
+    T.ok(panel_ref.closed, "panel closed")
+    T.ok(S.notifications[#S.notifications] ~= "Cancelled", "no toast for the reader's own cancel")
+    T.eq(plugin.answer_panel, nil)
 end)
 
 T.test("The story so far", function()
@@ -251,7 +298,7 @@ T.test("The story so far", function()
             item.callback()
         end
     end
-    local viewer = S.last("TextViewer")
+    local viewer = S.last("AnswerPanel")
     T.eq(viewer.title, "The story so far")
     T.contains(viewer.text, "25 %")
 end)
@@ -259,15 +306,29 @@ end)
 T.test("server error sentence is shown as-is (rate limit)", function()
     S.reset()
     plugin:ask{ mode = "ask", question = "RATE_LIMIT" }
-    T.eq(S.last("InfoMessage").text, "Slow down: one question every few seconds.")
+    T.eq(S.last("AnswerPanel").state, "message", "the error shows in the panel")
+    T.eq(S.last("AnswerPanel").text, "Slow down: one question every few seconds.")
+    T.ok(pcall(S.button, S.last("AnswerPanel"), "Try again"), "a rate limit offers another try")
 end)
 
 T.test("limit_reached (429) and answer_failed (503) show the server's sentence", function()
     S.reset()
     plugin:ask{ mode = "ask", question = "LIMIT" }
-    T.eq(S.last("InfoMessage").text, "You have used your 10 questions for today on the Free plan.")
+    local first = S.last("AnswerPanel")
+    T.eq(first.text, "You have used your 10 questions for today on the Free plan.")
+    T.ok(not pcall(S.button, first, "Try again"), "the daily limit offers no retry")
     plugin:ask{ mode = "ask", question = "FAIL" }
-    T.eq(S.last("InfoMessage").text, "Graspium could not answer just now. The question was not counted.")
+    T.eq(S.last("AnswerPanel").text, "Graspium could not answer just now. The question was not counted.")
+    T.ok(first.closed, "a new question closes the panel of the one before")
+    local failed = S.last("AnswerPanel")
+    S.button(failed, "Try again").callback()
+    T.ok(failed.closed, "Try again replaces the panel")
+    T.ok(S.last("AnswerPanel") ~= failed, "and asks the same question again")
+    local _, st = mock("GET", "/__mock/state")
+    T.eq(st.last_ask.question, "FAIL")
+    S.button(S.last("AnswerPanel"), "Close").callback()
+    T.ok(S.last("AnswerPanel").closed)
+    T.eq(plugin.answer_panel, nil)
 end)
 
 T.test("an upload the server prepared at once skips the waiting", function()
@@ -282,7 +343,7 @@ T.test("an upload the server prepared at once skips the waiting", function()
     S.last("ConfirmBox").ok_callback()
     ui.document.file, ui.doc_settings.data.partial_md5_checksum = saved_file, saved_fp
     mock("POST", "/__mock/config", { upload_ready = false })
-    T.eq(S.last("TextViewer").title, "The story so far")
+    T.eq(S.last("AnswerPanel").title, "The story so far")
     for _, w in ipairs(S.shown) do
         T.ok(not (w.kind == "InfoMessage" and w.text:find("Graspium is reading", 1, true)), "should not have waited")
     end
@@ -294,7 +355,7 @@ T.test("offline: KOReader's Wi-Fi prompt is used, nothing is sent", function()
     plugin:ask{ mode = "recap" }
     S.online = true
     T.eq(S.wifi_prompts, 1)
-    T.eq(S.last("TextViewer"), nil)
+    T.eq(S.last("AnswerPanel"), nil)
 end)
 
 T.test("Sync highlights now: pushes ours, applies Graspium's, reports skipped", function()
@@ -1003,7 +1064,7 @@ T.test("a revoked token disconnects the reader with the server's sentence", func
     S.reset()
     plugin:set("token", "revoked-token")
     plugin:ask{ mode = "recap" }
-    T.contains(S.last("InfoMessage").text, "not connected to Graspium any more")
+    T.contains(S.last("AnswerPanel").text, "not connected to Graspium any more")
     T.eq(plugin:get("token"), nil)
 end)
 

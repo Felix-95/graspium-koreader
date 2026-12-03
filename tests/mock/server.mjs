@@ -30,6 +30,10 @@
 // newest request (or the named one) as the owner would on the phone. The paired download's claim,
 // POST /claim: POST /__mock/claim {claim, state: "valid" | "used" | "expired"} registers one;
 // POST /__mock/config {"claim_down": true} makes /claim answer 503 (the reader keeps its file).
+// v0.5: /ask with format "rich" adds answer_html (<p>, <b>, <i> only, like the server's richToHtml);
+// without format the reply is the 0.4.0 one. GET /__mock/state has the last /ask body as last_ask.
+// Question "LONG" -> an answer of many paragraphs (the panel scrolls); "SLOW:<seconds>" -> answers
+// after that many seconds (the waiting state, at most 120).
 
 import http from "node:http";
 import crypto from "node:crypto";
@@ -55,6 +59,7 @@ const syncTimes = new Map(); // ISO sync_time handed out -> seq at that moment
 const requests = []; // log of { method, path, status }
 const positions = new Map(); // fingerprint -> { word, xpointer, updated_at_ms, source }
 const library = []; // { id, title, author, path, fingerprint, size }
+let lastAsk = null; // the last /ask body, for the tests
 let lastPositionMs = 0;
 function nextMs() {
   lastPositionMs = Math.max(Date.now(), lastPositionMs + 1);
@@ -126,11 +131,34 @@ function parseMultipart(buf, contentType) {
   return parts;
 }
 
+const LONG_PARAGRAPH =
+  "The **old man** keeps the line across his back and lets the fish pull the skiff north-west through the night. " +
+  "He talks to the fish and to the bird, remembers *the lions on the beach* and the boy, and counts what he has left: " +
+  "two bottles of water, a little tuna, the strength in his left hand.";
+
+function escapeHtml(text) {
+  return text.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
+}
+
+// The mock's rich answer: **x** and *x* to <b>/<i>, every paragraph a <p>, the rest escaped.
+function richHtml(markdown) {
+  return markdown
+    .split(/\n{2,}/)
+    .map((p) => `<p>${escapeHtml(p).replace(/\*\*([^*]+)\*\*/g, "<b>$1</b>").replace(/\*([^*]+)\*/g, "<i>$1</i>")}</p>`)
+    .join("");
+}
+
+function plainOf(markdown) {
+  return markdown.replace(/\*\*([^*]+)\*\*/g, "$1").replace(/\*([^*]+)\*/g, "$1");
+}
+
 function answerFor(body, book) {
   const pct = body.position && typeof body.position.percent === "number" ? Math.round(body.position.percent * 100) : null;
   const where = pct === null ? "your position" : `${pct} %`;
+  if (body.question === "LONG") return Array.from({ length: 8 }, (_, i) => `${i + 1}. ${LONG_PARAGRAPH}`).join("\n\n");
   if (body.mode === "recap") return `Up to ${where} of ${book.title}: the mock story so far. Nothing after your position is used.`;
   if (body.mode === "explain") return `Here "${body.selection}" means what the mock says it means, at ${where}.`;
+  if (body.question === "RICH") return `**Santiago** has gone *eighty-four days* without a fish.\n\nThe boy **Manolin** still helps him, at ${where}.`;
   return `Mock answer to "${body.question}"${body.selection ? ` about "${body.selection}"` : ""}, without spoilers past ${where}.`;
 }
 
@@ -146,7 +174,7 @@ async function handle(req, res) {
   if (path === "/__mock/state") {
     return send(res, 200, {
       tokens: [...tokens.values()], books: Object.fromEntries(books), uploads,
-      highlights: Object.fromEntries([...highlights].map(([k, v]) => [k, [...v.values()]])), requests,
+      highlights: Object.fromEntries([...highlights].map(([k, v]) => [k, [...v.values()]])), requests, last_ask: lastAsk,
       positions: Object.fromEntries(positions), library: library.map(({ bytes: _b, ...b }) => b),
       deviceRequests, claims: Object.fromEntries(claims),
     });
@@ -333,6 +361,7 @@ async function handle(req, res) {
     return res.end(bytes);
   }
   if (route === "/ask" && req.method === "POST") {
+    lastAsk = body;
     if (!body || typeof body.fingerprint !== "string" || !isPosition(body.position)) return fail(res, 400, "bad_request", "fingerprint and position are required.");
     if (!["ask", "explain", "recap"].includes(body.mode)) return fail(res, 400, "bad_request", "Unknown mode.");
     if (body.mode === "explain" && (typeof body.selection !== "string" || body.question !== null)) return fail(res, 400, "bad_request", "explain needs a selection and no question.");
@@ -344,9 +373,12 @@ async function handle(req, res) {
     const book = books.get(body.fingerprint);
     if (!book) return fail(res, 404, "book_unknown", "Graspium does not have this book yet.");
     if (!book.ready) return fail(res, 409, "book_not_ready", "Graspium is still reading this book.");
-    const answer = answerFor(body, book);
+    const markdown = answerFor(body, book);
+    const answer = plainOf(markdown);
     const label = body.position.page && body.position.pages ? `page ${body.position.page} of ${body.position.pages}` : null;
     if (body.question === "SLOW") await new Promise((r) => setTimeout(r, 3000));
+    const slow = /^SLOW:(\d+)$/.exec(body.question || "");
+    if (slow) await new Promise((r) => setTimeout(r, Math.min(120, Number(slow[1])) * 1000));
     if ((req.headers.accept || "").includes("text/event-stream")) {
       res.writeHead(200, { "Content-Type": "text/event-stream", "Cache-Control": "no-cache" });
       res.write(`data: ${JSON.stringify({ delta: "Let me look that up… " })}\n\n`);
@@ -358,7 +390,9 @@ async function handle(req, res) {
       res.write("data: [DONE]\n\n");
       return res.end();
     }
-    return send(res, 200, { answer, book_title: book.title, position_page_label: label });
+    const reply = { answer, book_title: book.title, position_page_label: label };
+    if (body.format === "rich") reply.answer_html = richHtml(markdown);
+    return send(res, 200, reply);
   }
   if (route === "/books" && req.method === "POST") {
     if (!ctype.startsWith("multipart/form-data")) return fail(res, 400, "bad_request", "Send the book as multipart/form-data.");

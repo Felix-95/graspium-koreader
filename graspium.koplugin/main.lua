@@ -54,12 +54,14 @@ local Http = require("graspium_http")
 local json = require("graspium_json")
 local Library = require("graspium_library")
 local Pairing = require("graspium_pairing")
+local Panel = require("graspium_panel")
 local Position = require("graspium_position")
 local Retry = require("graspium_retry")
+local Rich = require("graspium_rich")
 local Wifi = require("graspium_wifi")
 local _ = require("graspium_l10n")
 
-local VERSION = "0.4.0"
+local VERSION = "0.5.0"
 local SYNC_STATE_KEY = "graspium_sync"
 local READY_POLL_SECONDS = 5
 local READY_POLL_MAX = 72 -- 6 minutes
@@ -924,12 +926,30 @@ function Graspium:addToHighlightDialog()
                     pos1 = util.tableDeepCopy(st.pos1),
                     pboxes = st.pboxes and util.tableDeepCopy(st.pboxes),
                     ext = st.ext and util.tableDeepCopy(st.ext),
+                    screen_box = self:selectionScreenBox(this, st),
                 }
                 this:onClose()
                 self:showSelectionActions(selection)
             end,
         }
     end)
+end
+
+--- Where the selection is on the screen ({top, bottom} in pixels), so the answer panel can avoid
+-- covering it. The boxes as ReaderHighlight:lookupDict hands them to the dictionary popup.
+function Graspium:selectionScreenBox(this, st)
+    local ok, span = pcall(function()
+        local boxes = st.sboxes or st.pboxes
+        if not boxes then return nil end
+        local screen = {}
+        for i, box in ipairs(boxes) do
+            screen[i] = this.view and this.view.pageToScreenTransform
+                and this.view:pageToScreenTransform(type(st.pos0) == "table" and st.pos0.page or nil, box) or box
+        end
+        return Rich.boxSpan(screen)
+    end)
+    if ok then return span end
+    return nil
 end
 
 function Graspium:showSelectionActions(selection)
@@ -1014,9 +1034,46 @@ function Graspium:ask(q)
     self:online(function() self:runAsk(q, book) end)
 end
 
--- Runs inside the Trapper coroutine.
+-- Errors after which asking the same question again can work.
+local ASK_RETRY = { network = true, timeout = true, server = true, server_error = true, bad_response = true, answer_failed = true, rate_limited = true }
+
+local function answer_title(q)
+    if q.mode == "recap" then return _("The story so far") end
+    if q.mode == "explain" then return _("Graspium explains") end
+    return _("Graspium answers")
+end
+
+--- The answer panel of this question: closes (and cancels) the one of an earlier question first.
+function Graspium:openAnswerPanel(q)
+    self:closeAnswerPanel()
+    local box = q.selection and q.selection.screen_box
+    local screen_h = Device.screen and Device.screen.getHeight and Device.screen:getHeight() or nil
+    -- The recap is read in one go, not beside the book: it may take more of the screen.
+    local ratio = q.mode == "recap" and 0.7 or 0.5
+    local panel
+    panel = Panel:new{
+        title = Rich.panelTitle(q, answer_title(q)),
+        height_ratio = ratio,
+        position = Rich.placement(box, screen_h, screen_h and screen_h * ratio or nil),
+        ui = self.ui,
+        on_close = function(p) if self.answer_panel == p then self.answer_panel = nil end end,
+    }
+    self.answer_panel = panel
+    return panel
+end
+
+function Graspium:closeAnswerPanel()
+    local panel = self.answer_panel
+    self.answer_panel = nil
+    if panel then panel:cancel() end
+end
+
+-- Runs inside the Trapper coroutine. The question runs in a background job while the panel shows
+-- the waiting state: the book underneath stays usable, Cancel stops the job.
 function Graspium:runAsk(q, book)
-    local wait = Wait.new(_("Asking Graspium…\n\nThis can take up to a minute. Tap to cancel."))
+    local panel = self:openAnswerPanel(q)
+    panel:setWaiting(_("Graspium is thinking…"), _("Still working…"))
+    panel:show()
     local client = self:client()
     local data, err = self:request(client:askRequest{
         fingerprint = book.fingerprint,
@@ -1025,62 +1082,78 @@ function Graspium:runAsk(q, book)
         selection = q.selection and q.selection.text or nil,
         question = q.question,
         language = language_code(),
-    }, { wait = wait, timeouts = Http.TIMEOUTS.ask })
-    wait:close()
+        format = "rich",
+    }, { wait = panel, timeouts = Http.TIMEOUTS.ask })
     if data then
         if type(data.answer) ~= "string" or data.answer:match("^%s*$") then
-            return self:info(_("Graspium answered with an empty text"))
+            return self:showPanelMessage(panel, _("Graspium sent an empty answer."), q, book, true)
         end
-        return self:showAnswer(q, data)
+        return self:showAnswer(q, data, panel)
+    end
+    if err.code == "cancelled" then
+        -- The reader tapped Cancel, asked something else, or closed the book: nothing to say.
+        panel:close()
+        return
     end
     if err.code == "book_unknown" then
+        panel:close()
         return self:offerUpload(book, q)
     end
     if err.code == "book_not_ready" then
+        panel:close()
         if self:waitUntilReady(book, q.position) then return self:runAsk(q, book) end
         return
     end
-    self:showError(err)
+    if err.code == "unauthorized" then self:forgetToken() end
+    self:showPanelMessage(panel, self:errorText(err), q, book, ASK_RETRY[err.code])
 end
 
-function Graspium:showAnswer(q, data)
-    local title
-    if q.mode == "recap" then
-        title = _("The story so far")
-    elseif q.mode == "explain" then
-        title = _("Graspium explains")
-    else
-        title = _("Graspium answers")
-    end
-    local text = data.answer
-    if q.mode == "ask" and q.question then
-        text = _("Question") .. ": " .. q.question .. "\n\n" .. text
-    end
-    if type(data.position_page_label) == "string" and data.position_page_label ~= "" then
-        text = text .. "\n\n(" .. data.position_page_label .. ")"
-    end
-    local viewer
+--- A message in the panel. With `can_retry` (an error worth another try) it offers "Try again",
+-- which asks the same question again: a question typed on the reader's keyboard is not lost.
+function Graspium:showPanelMessage(panel, text, q, book, can_retry)
+    if panel.closed then return self:info(text) end
     local buttons = {}
-    if q.selection and q.mode ~= "recap" then
+    if can_retry and q and book then
         table.insert(buttons, {
-            text = _("Save as note"),
+            text = _("Try again"),
             callback = function()
-                UIManager:close(viewer)
-                self:saveAsNote(q, data.answer)
+                panel:close()
+                self:online(function() self:runAsk(q, book) end)
             end,
         })
     end
-    table.insert(buttons, {
-        text = _("Close"),
-        callback = function() UIManager:close(viewer) end,
-    })
-    viewer = TextViewer:new{
-        title = title,
-        text = text,
-        text_type = "lookup",
-        buttons_table = { buttons },
-    }
-    UIManager:show(viewer)
+    table.insert(buttons, { text = _("Close"), callback = function() panel:close() end })
+    panel:showMessage(answer_title(q), text, buttons)
+end
+
+function Graspium:showAnswer(q, data, panel)
+    if not panel or panel.closed then
+        panel = self:openAnswerPanel(q)
+        panel:show()
+    end
+    local close = { text = _("Close"), callback = function() panel:close() end }
+    local buttons = { close }
+    if q.selection and q.mode ~= "recap" then
+        buttons = {
+            {
+                text = _("Save as note"),
+                callback = function()
+                    -- The answer stays open; the button says it is done.
+                    if self:saveAsNote(q, data.answer) then
+                        panel:setButtons({ { text = _("Saved ✓"), enabled = false }, close })
+                    end
+                end,
+            },
+            close,
+        }
+    end
+    local plain = data.answer
+    if q.mode == "ask" and q.question then
+        plain = _("Question") .. ": " .. q.question .. "\n\n" .. plain
+    end
+    local label = type(data.position_page_label) == "string" and data.position_page_label ~= "" and data.position_page_label or nil
+    if label then plain = plain .. "\n\n(" .. label .. ")" end
+    panel:showAnswer(Rich.panelTitle(q, answer_title(q)), label, Rich.body(q, data), plain, buttons)
 end
 
 -- Save as note -----------------------------------------------------------------------------------
@@ -1148,7 +1221,7 @@ function Graspium:saveAsNote(q, answer)
         ui:handleEvent(Event:new("AnnotationsModified", { item, nb_notes_added = 1, index_modified = new_index }))
     end
     UIManager:setDirty(self.dialog, "ui")
-    Notification:notify(_("Saved as a note on the highlight"), Notification.SOURCE_ALWAYS_SHOW)
+    return true
 end
 
 -- Sending a book Graspium does not know -------------------------------------------------------
@@ -2063,6 +2136,7 @@ function Graspium:stopTimers()
 end
 
 function Graspium:onCloseDocument()
+    self:closeAnswerPanel()
     self:stopTimers()
     self:leaveBook()
 end
@@ -2095,6 +2169,7 @@ function Graspium:onNetworkConnected()
 end
 
 function Graspium:onCloseWidget()
+    self:closeAnswerPanel()
     self:stopTimers()
 end
 

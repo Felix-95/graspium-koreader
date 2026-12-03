@@ -442,7 +442,9 @@ function Client:resolveRequest(book, position)
     })
 end
 
---- q = { fingerprint, position, mode = ask|explain|recap, selection, question, language }
+--- q = { fingerprint, position, mode = ask|explain|recap, selection, question, language, format }
+-- format "rich" (0.5.0): the reply adds `answer_html` (bold and italics, see graspium_rich.lua);
+-- without it the server answers plain text only, as for 0.4.0.
 function Client:askRequest(q)
     if q.mode ~= "ask" and q.mode ~= "explain" and q.mode ~= "recap" then
         error("graspium_api: unknown mode " .. tostring(q.mode))
@@ -457,6 +459,7 @@ function Client:askRequest(q)
         selection = nn(selection),
         question = nn(question),
         language = nn(q.language),
+        format = q.format,
     })
 end
 

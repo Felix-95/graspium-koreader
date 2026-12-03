@@ -1,6 +1,25 @@
 # Changelog
 
-## 0.4.0 (first public release, not yet published)
+## 0.5.0 (2026-12-02)
+
+- The answer opens in a panel on half the screen instead of a full-screen viewer; the book stays
+  readable beside it. The panel goes to the side where it does not cover the selected passage.
+  What was asked (the question, or the passage) is the panel's title, the page its subtitle. The
+  recap may take 70 % of the screen.
+- You can keep reading while Graspium answers: waiting is a strip two lines high with a stepping
+  dot and *Cancel*, and taps and swipes outside it turn the page as usual. The dot is a small fast
+  refresh once a second, paused while a keyboard or menu covers it; after 15 seconds the text
+  changes to "Still working…". No toast after your own cancel.
+- Once the answer is shown, a tap or swipe outside the panel closes it (as KOReader's dictionary
+  popup); the title bar has a close cross; a long press outside still selects text.
+- An error offers *Try again* with the same question, so a typed question is not lost.
+- *Save as note* keeps the answer open and turns into "Saved ✓".
+- Bold and italics in answers: a few key terms and names in bold, titles and quoted words in
+  italics. The plugin asks the server for `format = "rich"` and renders the answer with KOReader's
+  HTML widget; on a KOReader without it, or when the reply is not the expected subset, the plain
+  answer is shown. *Save as note* saves plain text as before.
+
+## 0.4.0 (first public release, 2026-11-30)
 
 - Connect with a QR code: *Connect to Graspium…* > *Show a QR code* shows the approval link as a QR
   code and a short code below it; a phone signed in to Graspium approves, and the reader connects

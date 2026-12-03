@@ -102,6 +102,45 @@ function S.install(opts)
             return { image = { qr = o.text, width = o.width } }
         end,
     })
+    -- The answer panel (graspium_panel.lua is KOReader widgets only, checked in a real KOReader
+    -- build): records its states, so a test can read the
+    -- answer's HTML and tap its buttons. `buttons_table` as in TextViewer, for S.button.
+    local Panel = widget_class("AnswerPanel")
+    function Panel:new(o)
+        o = o or {}
+        o.kind = "AnswerPanel"
+        o.states = {}
+        return setmetatable(o, Panel)
+    end
+    function Panel:setWaiting(text, slow_text)
+        self.state, self.text, self.slow_text = "waiting", text, slow_text
+        table.insert(self.states, "waiting")
+        self.buttons_table = { { { text = "Cancel", callback = function() self:cancel() end } } }
+    end
+    function Panel:setButtons(buttons) self.buttons_table = { buttons } end
+    function Panel:showAnswer(title, subtitle, html, plain, buttons)
+        self.title, self.subtitle, self.state, self.html, self.text = title or self.title, subtitle, "answer", html, plain
+        table.insert(self.states, "answer")
+        self.buttons_table = { buttons }
+    end
+    function Panel:showMessage(title, text, buttons)
+        self.title, self.state, self.text = title or self.title, "message", text
+        table.insert(self.states, "message")
+        self.buttons_table = { buttons }
+    end
+    function Panel:show() self.shown = true; table.insert(S.shown, self); self._open = true end
+    function Panel:setDismissCallback(fn) self.dismiss_callback = fn end
+    function Panel:cancel()
+        local cb = self.dismiss_callback
+        self.dismiss_callback = nil
+        if cb then cb() else self:close() end
+    end
+    function Panel:close()
+        if self.closed then return end
+        self.closed, self._open = true, false
+        if self.on_close then self.on_close(self) end
+    end
+    preload("graspium_panel", Panel)
     preload("ui/event", { new = function(_, name, ...) return { name = name, handler = "on" .. name, args = { ... } } end })
     preload("logger", { dbg = function() end, info = function() end, warn = function() end, err = function() end })
     preload("ffi/posix_h", {})

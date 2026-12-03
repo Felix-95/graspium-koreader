@@ -5,7 +5,7 @@ package.path = "graspium.koplugin/?.lua;" .. package.path
 local L = require("graspium_l10n")
 local Api = require("graspium_api")
 local missing, used = {}, {}
-for _, f in ipairs({ "graspium.koplugin/main.lua", "graspium.koplugin/_meta.lua" }) do
+for _, f in ipairs({ "graspium.koplugin/main.lua", "graspium.koplugin/_meta.lua", "graspium.koplugin/graspium_panel.lua" }) do
   local src = io.open(f):read("*a")
   for s in src:gmatch('_%("(.-)"%)') do used[s:gsub("\\n", "\n")] = true end
   for s in src:gmatch('_%(%[%[(.-)%]%]%)') do used[s] = true end

@@ -1094,4 +1094,73 @@ T.test("api: the QR and claim requests carry no token, and errors keep the serve
     T.eq(err.code, "slow_down"); T.eq(err.interval, 10)
 end)
 
+print("The answer panel's HTML (graspium_rich, 0.5.0)")
+
+local Rich = require("graspium_rich")
+
+T.test("rich: the ask request carries format only when set; a 0.4.0-shaped body has no format key", function()
+    local c = client("tok")
+    local q = { fingerprint = "f", position = { percent = 0.5 }, mode = "recap", language = "de" }
+    T.eq(json.decode(c:askRequest(q).body).format, nil)
+    q.format = "rich"
+    T.eq(json.decode(c:askRequest(q).body).format, "rich")
+end)
+
+T.test("rich: only <p>, <b>, <i>, <br> pass; tags with attributes, other tags and stray < > do not", function()
+    T.ok(Rich.isSafeHtml("<p><b>a</b> <i>b</i><br>c<br/>d<br /></p>"))
+    T.ok(Rich.isSafeHtml("<p>x &lt;script&gt; &amp; &quot;</p>"))
+    T.ok(not Rich.isSafeHtml('<p class="x">a</p>'))
+    T.ok(not Rich.isSafeHtml("<p><a>a</a></p>"))
+    T.ok(not Rich.isSafeHtml("<p><img src=x></p>"))
+    T.ok(not Rich.isSafeHtml("<p>1 < 2</p>"))
+    T.ok(not Rich.isSafeHtml(""))
+    T.ok(not Rich.isSafeHtml(nil))
+end)
+
+T.test("rich: the server's HTML is used when safe, else the plain answer, escaped, in paragraphs", function()
+    local html, used = Rich.answerHtml({ answer = "A b", answer_html = "<p><b>A</b> b</p>" })
+    T.eq(html, "<p><b>A</b> b</p>"); T.eq(used, true)
+    html, used = Rich.answerHtml({ answer = "One <x> & \"two\"\nline\n\nThree", answer_html = "<p><script>x</script></p>" })
+    T.eq(html, "<p>One &lt;x&gt; &amp; &quot;two&quot;<br>line</p><p>Three</p>"); T.eq(used, false)
+    html = Rich.answerHtml({ answer = "Old server, plain" })
+    T.eq(html, "<p>Old server, plain</p>")
+end)
+
+T.test("rich: the body is the answer; what was asked is the title", function()
+    T.eq(Rich.body({ mode = "ask", question = "Why <salt>?" }, { answer = "x", answer_html = "<p>x</p>", position_page_label = "Seite 3 von 9" }), "<p>x</p>")
+    T.eq(Rich.body({ mode = "recap" }, { answer = "y" }), "<p>y</p>")
+    T.eq(Rich.panelTitle({ mode = "ask", question = "Why salt?" }, "F"), "Why salt?")
+    T.eq(Rich.panelTitle({ mode = "explain", selection = { text = "a ledger\n of salt" } }, "F"), "“a ledger of salt”")
+    T.eq(Rich.panelTitle({ mode = "recap" }, "The story so far"), "The story so far")
+    local long = Rich.panelTitle({ mode = "explain", selection = { text = string.rep("ä", 100) } }, "F")
+    T.ok(#long <= 80 + 9 and long:sub(-6) == "…”", "cut at a character boundary with an ellipsis")
+    T.eq(Rich.truncate("short", 10), "short")
+    T.contains(Rich.css(true), "text-align: justify")
+    T.ok(not Rich.css(false):find("justify", 1, true))
+end)
+
+T.test("rich: the waiting line steps a dot across three places, without seconds", function()
+    T.eq(Rich.waitLine(0), "•  ·  ·")
+    T.eq(Rich.waitLine(1), "·  •  ·")
+    T.eq(Rich.waitLine(5), "·  ·  •")
+    T.eq(Rich.waitLine(nil), "•  ·  ·")
+end)
+
+T.test("rich: the panel goes where it does not cover the selection", function()
+    T.eq(Rich.placement(nil, 1448), "bottom")
+    T.eq(Rich.placement({ top = 100, bottom = 160 }, 1448), "bottom")
+    T.eq(Rich.placement({ top = 900, bottom = 960 }, 1448), "top")
+    T.eq(Rich.placement({ top = 900, bottom = 960 }, nil), "bottom")
+    -- Across the middle, no side avoids it: the side covering less of it (36 px against 74).
+    T.eq(Rich.placement({ top = 650, bottom = 760 }, 1448), "bottom")
+    T.eq(Rich.placement({ top = 730, bottom = 790 }, 1448), "top")
+    -- Straddles both: the side covering less of it.
+    T.eq(Rich.placement({ top = 600, bottom = 1000 }, 1448), "top")
+    T.eq(Rich.placement({ top = 500, bottom = 800 }, 1448), "bottom")
+    -- A taller panel (the recap's 70 %) with a selection it cannot avoid at the bottom.
+    T.eq(Rich.placement({ top = 1100, bottom = 1200 }, 1448, 1013), "top")
+    T.eq(Rich.boxSpan({ { x = 0, y = 900, w = 10, h = 30 }, { x = 0, y = 930, w = 10, h = 30 } }).bottom, 960)
+    T.eq(Rich.boxSpan({}), nil)
+end)
+
 T.done("unit tests")

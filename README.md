@@ -18,7 +18,7 @@ connected, or a code you type), with nothing else to switch on:
 - a book Graspium does not have yet (EPUB, at most 30 MB) can be sent from the reader, only after
   you say yes
 
-Version 0.4.0.
+Version 0.5.0.
 
 ## Requirements and what is tested
 
@@ -241,10 +241,12 @@ Outside KOReader, point the certificate check at a CA bundle by setting `Http.CA
 | File | What it is |
 |---|---|
 | `graspium.koplugin/_meta.lua` | Plugin name, description and version for KOReader's plugin list |
-| `graspium.koplugin/main.lua` | The plugin: menu, highlight-dialog entry, pairing, asking, answer viewer, save as note, book upload, highlight sync, position sync, library download, the queue of things to send, automatic sync |
+| `graspium.koplugin/main.lua` | The plugin: menu, highlight-dialog entry, pairing, asking, save as note, book upload, highlight sync, position sync, library download, the queue of things to send, automatic sync |
 | `graspium.koplugin/graspium_api.lua` | The API client without KOReader: builds every request, reads replies and errors, SSE, the streamed multipart upload |
 | `graspium.koplugin/graspium_http.lua` | The network transport (LuaSocket/LuaSec with KOReader's timeouts, certificate and host name check, size caps; downloads streamed to `<file>.part` and renamed when complete) |
 | `graspium.koplugin/graspium_pairing.lua` | Connecting without typing: the QR code request and its polling (approve, refuse, expire, slow down), the claim file of a downloaded zip |
+| `graspium.koplugin/graspium_panel.lua` | The answer panel: half the screen, waiting state with a stepping indicator, the answer with bold and italics, errors; gestures outside it go to the book |
+| `graspium.koplugin/graspium_rich.lua` | The answer as HTML without KOReader: the allowlist check of the server's `answer_html`, plain text as HTML, panel placement, the waiting line |
 | `graspium.koplugin/graspium_bgjob.lua` | Runs a request in a background subprocess with progress, cancel and a deadline |
 | `graspium.koplugin/graspium_library.lua` | Which Graspium books to download: already on the reader, file names, caps, free space |
 | `graspium.koplugin/graspium_position.lua` | When to send the position and when to move to Graspium's |
