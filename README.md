@@ -20,7 +20,7 @@ connected, or a code you type), with nothing else to switch on:
 - while Graspium answers, the waiting strip shows the book's own small animation (the same one the
   Graspium app shows), once it is on the reader; until then a stepping dot
 
-Version 0.6.0.
+Version 0.7.0.
 
 ## Requirements and what is tested
 
@@ -69,13 +69,16 @@ Three ways, pick one:
   connects itself to your account and deletes the file `graspium_claim.json` that came in the zip.
   That file holds a one-time secret, valid 7 days, that works once: do not share the zip. Until it is
   used, Settings lists it under *Waiting for a reader*, where you can remove it.
-- **Scan a QR code.** On the reader: tools > **Graspium** > **Connect to Graspium…** > **Show a QR
-  code**. Scan it with a phone signed in to Graspium (or open the address shown and enter the code
-  under it), check that the phone shows the same code, and tap **Connect this reader**. The reader
-  connects within a few seconds. Approve only a reader you are holding: whoever holds the reader
-  that shows a code gets into your library when you approve it. The code is valid 10 minutes.
+- **Scan a QR code.** On the reader: tools > **Graspium** > **Connect to Graspium…**. The connect
+  screen opens with a QR code, an address and a short code, and stays until the reader is connected
+  or you press **Cancel**. Scan the QR code with a phone signed in to Graspium (or open the address
+  shown and enter the code), check that the phone shows the same code, and tap **Connect this
+  reader**. The reader connects within a few seconds. Approve only a reader you are holding: whoever
+  holds the reader that shows a code gets into your library when you approve it. The code is valid
+  10 minutes.
 - **Type a code.** In Graspium tap **Show pairing code** (8 letters and digits, valid 10 minutes,
-  usable once). On the reader: **Connect to Graspium…** > **Type a code**, type it, tap **Connect**.
+  usable once). On the reader's connect screen: **Type a code from Graspium instead**, type it, tap
+  **Connect**.
 
 The menu then shows *Connected as …*, your books start downloading, and the open book's position
 and highlights sync. KOReader's own *Progress sync* and *OPDS catalog* are not needed.
@@ -93,7 +96,7 @@ whether Graspium has that book (see [Privacy](#privacy-what-leaves-your-reader))
 
 | What | When | Setting (default) |
 |---|---|---|
-| Your Graspium books onto the reader | right after pairing, when the reader wakes up or Wi-Fi connects (at most every 10 minutes), and with *Sync now*. Up to 10 books / 300 MB per run, planned so that at least 100 MB stay free | *Download my Graspium books automatically* (on), *Download folder* (`<KOReader home>/Graspium`) |
+| Your Graspium books onto the reader | right after pairing, when the reader wakes up or Wi-Fi connects (at most every 10 minutes), and with *Sync now*. In batches of up to 10 books / 300 MB, one after the other until all are on the reader, planned so that at least 100 MB stay free | *Download my Graspium books automatically* (on), *Download folder* (`<KOReader home>/Graspium`) |
 | Your position to Graspium | when you close the book, when the reader goes to sleep, and while you read (10 seconds after a page turn, once 20 pages or 5 minutes have passed) | *Sync reading position* (on) |
 | Graspium's position to the reader | when you open a book, wake the reader or Wi-Fi connects: if you read further in Graspium since, the reader moves there and says "Moved to page N, where you read in Graspium"; KOReader's *Go back to previous location* returns. After waking, Wi-Fi needs a few seconds to come back: the plugin looks every 2 seconds for up to a minute and pulls as soon as the connection works. It never turns Wi-Fi on for this | *Sync reading position* (on), *Ask before jumping* (off) |
 | Highlights, both ways | to Graspium: about 3 seconds after you make, change or delete a highlight or note (several changes in a row go as one), and on opening, closing, before sleep and *Sync now*. Offline they wait and go with the next sync, also after a restart. From Graspium: opening a book, *Sync now* | *Sync highlights automatically* (on) |
@@ -172,7 +175,7 @@ graspium.com.
 | "Could not reach Graspium" | Wi-Fi is off or has no internet, or the server's certificate could not be checked (see below). |
 | Every request fails right after installing 0.4.0 | KOReader's CA bundle `data/ca-bundle.crt` (in the KOReader folder) may be missing on your device. `crash.log` then has a line `graspium: request failed: certificate bundle missing`. Please report it with your device and KOReader version. |
 | "You have reached your Graspium limit" | Your plan's limit is used up; the message says which. |
-| Books do not arrive | They download when the reader is online (on wake, or *Sync now*), at most 10 per run. *Sync now* says how many are waiting and why (for example not enough free space). |
+| Books do not arrive | They download when the reader is online (on wake, or *Sync now*), 10 at a time, batch after batch. The status line says how many are on the reader; *Sync now* says how many are waiting and why (for example not enough free space). |
 | The reader jumped to another page | You read further in Graspium. *Go back to previous location* returns; turn on *Ask before jumping* to be asked first. |
 | The position does not sync | Check the status line: when KOReader's own *Progress sync* runs automatically, it carries the position instead. |
 | Highlights from Graspium skipped | Their text was not found in this edition of the book. |

@@ -62,12 +62,15 @@ local Waitanim = require("graspium_waitanim")
 local Wifi = require("graspium_wifi")
 local _ = require("graspium_l10n")
 
-local VERSION = "0.6.0"
+local VERSION = "0.7.0"
 local SYNC_STATE_KEY = "graspium_sync"
 local READY_POLL_SECONDS = 5
 local READY_POLL_MAX = 72 -- 6 minutes
 -- Downloads run again on wake / when online at most this often (a forced "Sync now" always runs).
 local LIBRARY_INTERVAL_SECONDS = 10 * 60
+-- A run downloads at most Library.MAX_PER_RUN books; while more wait, the next run follows this soon.
+local LIBRARY_MORE_SECONDS = 3
+local LIBRARY_LIMIT_WAIT_SECONDS = 60
 -- Sidecars of the reading history read to learn which books are on the reader already.
 local HISTORY_SCAN_MAX = 300
 -- A new, changed or deleted highlight is sent this long after the last change (a burst is one request).
@@ -406,7 +409,9 @@ function Graspium:statusText()
     if last then
         when = os.date("%Y-%m-%d", last) == os.date("%Y-%m-%d") and os.date("%H:%M", last) or os.date("%Y-%m-%d", last)
     end
-    return T(_("Last sync %1 · %2 books · %3 highlights"), when, self:get("library_count", 0), self:totalHighlights())
+    local total = self:get("library_count", 0)
+    return T(_("Last sync %1 · %2 of %3 books on this reader · %4 highlights"), when,
+        math.min(self:get("library_have", 0), total), total, self:totalHighlights())
 end
 
 function Graspium:menuItems()
@@ -423,7 +428,7 @@ function Graspium:menuItems()
             if self:isPaired() then
                 self:showAccount()
             elseif not self:checkClaim{ interactive = true, touchmenu = touchmenu } then
-                self:showConnectChoice(touchmenu)
+                self:startQrPairing(touchmenu)
             end
         end,
     })
@@ -545,26 +550,8 @@ local function reader_identity()
     return (model:gsub("_", " ")), model
 end
 
---- "Connect to Graspium…": a QR code to scan with the phone (nothing to type), or a code to type.
-function Graspium:showConnectChoice(touchmenu)
-    local dialog
-    dialog = ButtonDialog:new{
-        title = _("Connect to Graspium\n\nShow a QR code and scan it with a phone signed in to Graspium. Or type a code from graspium.com > Settings > KOReader."),
-        buttons = {
-            {{ text = _("Show a QR code"), callback = function()
-                UIManager:close(dialog)
-                self:startQrPairing(touchmenu)
-            end }},
-            {{ text = _("Type a code"), callback = function()
-                UIManager:close(dialog)
-                self:showPairDialog(touchmenu)
-            end }},
-            {{ text = _("Cancel"), callback = function() UIManager:close(dialog) end }},
-        },
-    }
-    UIManager:show(dialog)
-end
-
+--- The code typed on the reader (from graspium.com > Settings > KOReader): reached from the connect
+-- screen, for a reader whose owner has no phone at hand.
 function Graspium:showPairDialog(touchmenu)
     local dialog
     dialog = InputDialog:new{
@@ -632,20 +619,27 @@ function Graspium:finishPairing(data, client, touchmenu)
     self:syncLibrary{}
 end
 
---- The QR code of the approval link, or nil where it cannot be drawn (an old KOReader without
--- QRWidget, or a failed encode): the link and the code are in the text either way.
-local function qr_image(text)
-    local ok, image = pcall(function()
+--- The QR code of the approval link, centred over `width`, or nil where it cannot be drawn (an
+-- old KOReader without QRWidget, or a failed encode): the link and the code are in the text either way.
+local function qr_widget(text, width)
+    local ok, widget = pcall(function()
+        local CenterContainer = require("ui/widget/container/centercontainer")
+        local Geom = require("ui/geometry")
         local QRWidget = require("ui/widget/qrwidget")
-        local size = Device.screen:scaleBySize(220)
-        return QRWidget:new{ text = text, width = size, height = size }.image
+        -- A third of the screen's height at most, so the text and the buttons fit below it.
+        local size = math.min(Device.screen:scaleBySize(260), width, math.floor(Device.screen:getHeight() * 0.3))
+        local qr = QRWidget:new{ text = text, width = size, height = size }
+        if not qr.image then return nil end
+        -- not_focusable: on a reader with keys the focus belongs on the buttons.
+        return CenterContainer:new{ dimen = Geom:new{ w = width, h = size }, not_focusable = true, qr }
     end)
-    if ok then return image end
+    if ok then return widget end
 end
 
---- Pairing with a QR code: ask Graspium for a request, show its QR code and short code, and poll
--- until the owner approves or refuses on the phone, the request expires, or the user taps the
--- message away. The device code (the secret polled with) is never shown or logged.
+--- "Connect to Graspium…" opens this directly, with nothing to choose first: ask Graspium for a
+-- request, show its QR code and short code on one screen, and poll until the owner approves or
+-- refuses on the phone, the request expires, or the user presses Cancel. The device code (the
+-- secret polled with) is never shown or logged.
 function Graspium:startQrPairing(touchmenu)
     self:online(function()
         local wait = Wait.new(_("Connecting…"))
@@ -661,23 +655,45 @@ function Graspium:startQrPairing(touchmenu)
     end)
 end
 
+--- The connect screen: QR code, link and short code, and it stays until the reader is connected,
+-- the request ends, or a button is pressed (a tap beside it does not close it).
 function Graspium:showQrPrompt(start, client, touchmenu)
     if self._qr_flow then self._qr_flow.active = false end
     local flow = { active = true, interval = start.interval, deadline = os.time() + start.expires_in }
     self._qr_flow = flow
-    local message = InfoMessage:new{
-        text = T(_("Scan this QR code with your phone and approve the reader there.\n\nNo camera? Open %1 and enter this code:\n%2\n\nThe code works for 10 minutes. Tap here to cancel."),
-            Pairing.displayUri(start.verification_uri), start.user_code),
-        image = qr_image(start.verification_uri_complete),
-    }
-    message.dismiss_callback = function() flow.active = false end
-    UIManager:show(message)
-
+    local dialog
     local function finish()
         flow.active = false
-        message.dismiss_callback = nil
-        UIManager:close(message)
+        UIManager:close(dialog)
     end
+    dialog = ButtonDialog:new{
+        title = T(_("Connect to Graspium\n\nScan this QR code with your phone and approve the reader there.\n\nNo camera? Open %1 and enter this code:\n%2\n\nThe code works for 10 minutes."),
+            Pairing.displayUri(start.verification_uri), start.user_code),
+        title_align = "center",
+        -- Upright, a tap beside the screen does not close it. Turned sideways the buttons may
+        -- not fit under the text and the QR code, so a tap beside it stays the way out.
+        dismissable = Device.screen:getWidth() > Device.screen:getHeight(),
+        buttons = {
+            {{ text = _("Type a code from Graspium instead"), callback = function()
+                finish()
+                self:showPairDialog(touchmenu)
+            end }},
+            {{ text = _("Cancel"), callback = finish }},
+        },
+    }
+    -- ButtonDialog:addWidget is in KOReader since 2023; without it the link and the code still show.
+    if dialog.addWidget and dialog.getAddedWidgetAvailableWidth then
+        local qr = qr_widget(start.verification_uri_complete, dialog:getAddedWidgetAvailableWidth())
+        if qr then dialog:addWidget(qr) end
+    end
+    -- Closed by KOReader itself (leaving the reader, a restart): stop asking.
+    local on_close = dialog.onCloseWidget
+    dialog.onCloseWidget = function(this, ...)
+        flow.active = false
+        if on_close then return on_close(this, ...) end
+    end
+    UIManager:show(dialog)
+
     local poll
     poll = function()
         if not flow.active then return end
@@ -765,7 +781,7 @@ function Graspium:redeemClaim(claim, path, opts)
     Graspium._claim_busy = false
     if not ok then
         logger.warn("graspium: using the claim failed")
-        if opts.interactive then self:showConnectChoice(opts.touchmenu) end
+        if opts.interactive then self:startQrPairing(opts.touchmenu) end
         return
     end
     local outcome = Pairing.claimOutcome(data, err)
@@ -784,14 +800,13 @@ function Graspium:redeemClaim(claim, path, opts)
     end
 end
 
---- The error of a claim that will be tried again, then "Connect to Graspium…" once it is closed.
+--- The error of a claim that will be tried again, then the connect screen once it is closed.
 function Graspium:showClaimRetryError(err, touchmenu)
     if type(err) == "table" and err.code == "cancelled" then
-        self:showError(err)
-        return self:showConnectChoice(touchmenu)
+        return self:showError(err)
     end
     local message = InfoMessage:new{ text = self:errorText(err) }
-    message.dismiss_callback = function() self:showConnectChoice(touchmenu) end
+    message.dismiss_callback = function() self:startQrPairing(touchmenu) end
     UIManager:show(message)
 end
 
@@ -1711,7 +1726,30 @@ function Graspium:syncLibrary(opts)
         logger.warn("graspium: library download failed:", res)
         return { downloaded = 0, failed = 1, have = 0, capped = 0, no_space = 0 }
     end
+    -- More books than one run takes (a first sync of a big library): the next batch follows by
+    -- itself, until all are here, one fails for a network reason, or a run brings nothing.
+    res.more_coming = false
+    if res.error and res.error.code == "rate_limited" then
+        -- The server's download limit per minute: go on once it allows more.
+        res.more_coming = true
+        self:continueLibrary(math.max(tonumber(res.error.retry_after) or 0, LIBRARY_LIMIT_WAIT_SECONDS))
+    elseif res.capped > 0 and res.downloaded > 0 and not res.error then
+        res.more_coming = true
+        self:continueLibrary()
+    end
     return res
+end
+
+--- The next batch, `delay` seconds from now. The reader going to sleep ends the chain (the flag is
+-- on the class: the instance that started it may be the file manager's, gone since).
+function Graspium:continueLibrary(delay)
+    if Graspium.library_more then return end
+    Graspium.library_more = true
+    UIManager:scheduleIn(delay or LIBRARY_MORE_SECONDS, function()
+        Graspium.library_more = false
+        if Graspium.asleep or not self:isPaired() or not self:networkReady() then return end
+        Trapper:wrap(function() self:syncLibrary{ force = true } end)
+    end)
 end
 
 function Graspium:_syncLibrary()
@@ -1752,14 +1790,20 @@ function Graspium:_syncLibrary()
         else
             result.failed = result.failed + 1
             logger.info("graspium: download failed:", derr and derr.code)
-            if derr and (derr.code == "unauthorized" or derr.code == "network" or derr.code == "timeout" or derr.code == "cancelled") then
+            -- The per-minute download limit ends the batch (it goes on a minute later). A longer
+            -- wait is one classic's fair-use limit: that book failed, the others still download.
+            local short_limit = derr and derr.code == "rate_limited" and (tonumber(derr.retry_after) or 60) <= LIBRARY_LIMIT_WAIT_SECONDS
+            if derr and (derr.code == "unauthorized" or derr.code == "network" or derr.code == "timeout" or derr.code == "cancelled" or short_limit) then
                 result.error = derr
                 break
             end
         end
     end
     self:set("downloaded", downloaded)
-    if result.downloaded > 0 then
+    self:set("library_have", result.have + result.downloaded)
+    if result.downloaded > 0 and result.capped > 0 and not result.error then
+        Notification:notify(T(_("%1 new book(s) from Graspium, %2 more are coming"), result.downloaded, result.capped), Notification.SOURCE_ALWAYS_SHOW)
+    elseif result.downloaded > 0 then
         Notification:notify(T(_("%1 new book(s) from Graspium in %2"), result.downloaded, dir), Notification.SOURCE_ALWAYS_SHOW)
     end
     return result
@@ -1816,11 +1860,15 @@ function Graspium:syncAll()
         end
         local lib = self:syncLibrary{ force = true }
         if lib then
-            if lib.error then
+            if lib.error and lib.error.code ~= "rate_limited" then
                 table.insert(lines, T(_("Books: %1"), self:errorText(lib.error)))
             else
                 table.insert(lines, T(_("Books: %1 downloaded, %2 already on this reader"), lib.downloaded, lib.have))
-                if lib.capped > 0 then table.insert(lines, T(_("%1 more book(s) follow with the next sync."), lib.capped)) end
+                if lib.capped > 0 and lib.more_coming then
+                    table.insert(lines, T(_("%1 more book(s) are downloading in the background."), lib.capped))
+                elseif lib.capped > 0 then
+                    table.insert(lines, T(_("%1 more book(s) follow with the next sync."), lib.capped))
+                end
                 if lib.no_space > 0 then table.insert(lines, T(_("%1 book(s) not downloaded: not enough free space."), lib.no_space)) end
             end
         end
@@ -2224,6 +2272,7 @@ end
 
 function Graspium:onSuspend()
     self.suspending = true
+    Graspium.asleep = true
     self:stopTimers()
     self:leaveBook()
 end
@@ -2233,6 +2282,7 @@ end
 -- closes or the reader sleeps again.
 function Graspium:onResume()
     self.suspending = false
+    Graspium.asleep = false
     if not self:isPaired() then return end
     self.wake_loop:start(
         function() return self:networkReady() end,

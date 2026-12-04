@@ -436,6 +436,12 @@ async function handle(req, res) {
   if (fileMatch && req.method === "GET") {
     const book = library.find((b) => b.id === decodeURIComponent(fileMatch[1]));
     if (!book) return fail(res, 404, "book_unknown", "This book is not in your Graspium library.");
+    // POST /__mock/config {"file_limit": n}: after n more downloads the route answers 429 like the
+    // server's per-minute limit, until the config is set again.
+    if (typeof mockConfig.file_limit === "number") {
+      if (mockConfig.file_limit <= 0) return fail(res, 429, "rate_limited", "Too many downloads. Try again in a minute.", { "Retry-After": "40" });
+      mockConfig.file_limit -= 1;
+    }
     const bytes = book.bytes ?? fs.readFileSync(book.path);
     // Like the real server: the served bytes' key is registered, so the book is known from then on.
     if (book.fingerprint && !books.has(book.fingerprint)) books.set(book.fingerprint, { book_id: book.id, title: book.title, ready: true, polls: 0 });

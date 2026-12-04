@@ -56,7 +56,13 @@ function S.install(opts)
     function UIManager:nextTick(fn) fn() end
     preload("ui/uimanager", UIManager)
 
-    preload("ui/widget/buttondialog", widget_class("ButtonDialog"))
+    local ButtonDialog = widget_class("ButtonDialog")
+    -- KOReader's ButtonDialog:addWidget: widgets shown between the title and the buttons.
+    function ButtonDialog:addWidget(w) self.added = self.added or {}; table.insert(self.added, w) end
+    function ButtonDialog:getAddedWidgetAvailableWidth() return 500 end
+    preload("ui/widget/buttondialog", ButtonDialog)
+    preload("ui/widget/container/centercontainer", widget_class("CenterContainer"))
+    preload("ui/geometry", widget_class("Geom"))
     preload("ui/widget/confirmbox", widget_class("ConfirmBox"))
     preload("ui/widget/textviewer", widget_class("TextViewer"))
     local InfoMessage = widget_class("InfoMessage")
@@ -93,7 +99,11 @@ function S.install(opts)
         model = "Kobo_spaBW",
         home_dir = S.home,
         hasSeamlessWifiToggle = function() return S.seamless end,
-        screen = { scaleBySize = function(_, n) return n end },
+        screen = {
+            scaleBySize = function(_, n) return n end,
+            getWidth = function() return S.screen_w or 1072 end,
+            getHeight = function() return S.screen_h or 1448 end,
+        },
     })
     -- KOReader's QRWidget (frontend/ui/widget/qrwidget.lua): records the text it encodes.
     S.qr_texts = {}

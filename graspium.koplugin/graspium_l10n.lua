@@ -130,7 +130,7 @@ local de = {
     ["Books: %1 downloaded, %2 already on this reader"] = "Bücher: %1 heruntergeladen, %2 schon auf diesem Reader",
     ["Sync now"] = "Jetzt synchronisieren",
     ["Reading position: up to date"] = "Leseposition: aktuell",
-    ["Last sync %1 · %2 books · %3 highlights"] = "Letzter Sync %1 · %2 Bücher · %3 Markierungen",
+    ["Last sync %1 · %2 of %3 books on this reader · %4 highlights"] = "Letzter Sync %1 · %2 von %3 Büchern auf diesem Reader · %4 Markierungen",
     ["Sends your reading position and highlights, moves to where you read in Graspium, and downloads your new Graspium books."] =
         "Sendet deine Leseposition und Markierungen, springt dorthin, wo du in Graspium gelesen hast, und lädt deine neuen Graspium-Bücher herunter.",
     ["Download my Graspium books automatically"] = "Meine Graspium-Bücher automatisch herunterladen",
@@ -171,14 +171,13 @@ local de = {
     ["Reading position: could not be synced"] = "Leseposition: konnte nicht synchronisiert werden",
     ["Books: %1"] = "Bücher: %1",
     ["%1 more book(s) follow with the next sync."] = "%1 weitere(s) Buch/Bücher kommen mit der nächsten Synchronisierung.",
+    ["%1 more book(s) are downloading in the background."] = "%1 weitere(s) Buch/Bücher werden im Hintergrund geladen.",
+    ["%1 new book(s) from Graspium, %2 more are coming"] = "%1 neue(s) Buch/Bücher von Graspium, %2 weitere kommen",
     ["Download folder"] = "Download-Ordner",
     -- Pairing with a QR code, and the plugin download that arrives paired (0.4.0)
-    ["Connect to Graspium\n\nShow a QR code and scan it with a phone signed in to Graspium. Or type a code from graspium.com > Settings > KOReader."] =
-        "Mit Graspium verbinden\n\nZeig einen QR-Code und scanne ihn mit einem Handy, auf dem du bei Graspium angemeldet bist. Oder gib einen Code von graspium.com > Einstellungen > KOReader ein.",
-    ["Show a QR code"] = "QR-Code zeigen",
-    ["Type a code"] = "Code eingeben",
-    ["Scan this QR code with your phone and approve the reader there.\n\nNo camera? Open %1 and enter this code:\n%2\n\nThe code works for 10 minutes. Tap here to cancel."] =
-        "Scanne diesen QR-Code mit deinem Handy und bestätige den Reader dort.\n\nKeine Kamera? Öffne %1 und gib diesen Code ein:\n%2\n\nDer Code gilt 10 Minuten. Zum Abbrechen hier tippen.",
+    ["Connect to Graspium\n\nScan this QR code with your phone and approve the reader there.\n\nNo camera? Open %1 and enter this code:\n%2\n\nThe code works for 10 minutes."] =
+        "Mit Graspium verbinden\n\nScanne diesen QR-Code mit deinem Handy und bestätige den Reader dort.\n\nKeine Kamera? Öffne %1 und gib diesen Code ein:\n%2\n\nDer Code gilt 10 Minuten.",
+    ["Type a code from Graspium instead"] = "Stattdessen einen Code aus Graspium eingeben",
     ["Waiting for you to approve this reader on your phone."] = "Warte darauf, dass du den Reader auf dem Handy bestätigst.",
     ["Checking a little less often."] = "Prüfe etwas seltener.",
     ["Connecting was refused on your phone. Nothing was connected."] = "Das Verbinden wurde auf dem Handy abgelehnt. Es wurde nichts verbunden.",

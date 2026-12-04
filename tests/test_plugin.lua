@@ -109,8 +109,8 @@ end)
 T.test("pairing stores the token and shows the account", function()
     S.reset()
     local items = (function() local m = {}; plugin:addToMainMenu(m); return m.graspium.sub_item_table_func() end)()
-    items[1].callback(nil) -- the choice: a QR code or a code to type
-    S.button(S.last("ButtonDialog"), "Type a code").callback()
+    items[1].callback(nil) -- the connect screen: QR code and short code, nothing to choose first
+    S.button(S.last("ButtonDialog"), "Type a code from Graspium instead").callback()
     local dialog = S.last("InputDialog")
     T.contains(dialog.description, "graspium.com > Settings > KOReader")
     dialog._typed = "k7m2-q9xa"
@@ -120,7 +120,7 @@ T.test("pairing stores the token and shows the account", function()
     T.eq(items[1].text_func(), "Connected as f***@example.com", "same menu entry now shows the account")
     local _, state = mock("GET", "/__mock/state")
     T.eq(state.tokens[1].device_model, "Kobo_spaBW")
-    T.eq(state.tokens[1].plugin_version, "0.6.0")
+    T.eq(state.tokens[1].plugin_version, "0.7.0")
     -- One code is all: the library downloaded right after pairing, nothing switched on.
     local got = home_book("Library Book One - Lib Author.epub")
     T.ok(got, "the Graspium book was downloaded into <home>/Graspium")
@@ -1129,6 +1129,86 @@ T.test("downloads stop at the free space and resume with the next run", function
     T.eq(r.have, 1)
 end)
 
+T.test("a library bigger than one run arrives batch after batch, without another tap", function()
+    S.reset()
+    Graspium.asleep = false -- an earlier test left the reader asleep
+    local Library = require("graspium_library")
+    local function status() local m = {}; plugin:addToMainMenu(m); return m.graspium.sub_item_table_func()[2].text_func() end
+    local saved = Library.MAX_PER_RUN
+    Library.MAX_PER_RUN = 1
+    local list = {}
+    for _, n in ipairs({ "Six", "Seven", "Eight" }) do
+        local path = tmpdir .. "/library-" .. n:lower() .. ".epub"
+        os.execute("bash '" .. here .. "/fixtures/make-epub.sh' '" .. path .. "' 'Library Book " .. n .. "' >/dev/null")
+        table.insert(list, { id = "lib-" .. n:lower(), title = "Library Book " .. n, author = "Lib Author", path = path })
+    end
+    mock("POST", "/__mock/library", { books = list })
+    local r = plugin:syncLibrary{ force = true }
+    T.eq(r.downloaded, 1)
+    T.eq(r.capped, 2)
+    T.contains(S.notifications[#S.notifications], "2 more are coming")
+    T.contains(status(), "1 of 3 books on this reader")
+    T.eq(S.scheduled[#S.scheduled].sec, 3, "the next batch is scheduled")
+    S.runScheduled()
+    S.runScheduled()
+    S.runScheduled()
+    for _, n in ipairs({ "Six", "Seven", "Eight" }) do
+        T.ok(home_book("Library Book " .. n .. " - Lib Author.epub"), "Library Book " .. n .. " arrived")
+    end
+    T.contains(status(), "3 of 3 books on this reader")
+    T.eq(#S.scheduled, 0, "nothing more is scheduled once all are here")
+    Library.MAX_PER_RUN = saved
+end)
+
+T.test("at the server's download limit the batches pause a minute and go on; sleep ends the chain", function()
+    S.reset()
+    local Library = require("graspium_library")
+    local list = {}
+    for _, n in ipairs({ "Nine", "Ten" }) do
+        local path = tmpdir .. "/library-" .. n:lower() .. ".epub"
+        os.execute("bash '" .. here .. "/fixtures/make-epub.sh' '" .. path .. "' 'Library Book " .. n .. "' >/dev/null")
+        table.insert(list, { id = "lib-" .. n:lower(), title = "Library Book " .. n, author = "Lib Author", path = path })
+    end
+    mock("POST", "/__mock/library", { books = list })
+    mock("POST", "/__mock/config", { file_limit = 1 })
+    local r = plugin:syncLibrary{ force = true }
+    T.eq(r.downloaded, 1)
+    T.eq(r.failed, 1)
+    T.eq(r.error and r.error.code, "rate_limited")
+    T.eq(r.more_coming, true)
+    T.eq(S.scheduled[#S.scheduled].sec, 60, "waits for the limit, at least a minute")
+    mock("POST", "/__mock/config", { file_limit = 5 })
+    S.runScheduled()
+    T.ok(home_book("Library Book Nine - Lib Author.epub") and home_book("Library Book Ten - Lib Author.epub"), "both arrived")
+    T.eq(#S.scheduled, 0)
+    -- Going to sleep ends a chain that is waiting.
+    plugin:continueLibrary()
+    plugin:onSuspend()
+    local function library_requests()
+        local _, st = mock("GET", "/__mock/state")
+        local n = 0
+        for _, q in ipairs(st.requests) do if q.path:find("/library", 1, true) then n = n + 1 end end
+        return n
+    end
+    local before = library_requests()
+    S.runScheduled()
+    T.eq(library_requests(), before, "no request while asleep")
+    plugin:onResume()
+    S.reset()
+    mock("POST", "/__mock/config", { file_limit = false })
+end)
+
+T.test("the connect screen turned sideways keeps a tap beside it as the way out", function()
+    S.reset()
+    S.screen_w, S.screen_h = 1448, 1072
+    plugin:startQrPairing(nil)
+    local screen = S.last("ButtonDialog")
+    T.eq(screen.dismissable, true)
+    T.eq(screen.added[1].dimen.h, 260, "the QR code is no taller than a third of the screen")
+    S.screen_w, S.screen_h = nil, nil
+    S.button(screen, "Cancel").callback()
+end)
+
 T.test("the menu: status line, Sync now, settings with the defaults on", function()
     local m = {}
     plugin:addToMainMenu(m)
@@ -1208,9 +1288,8 @@ end
 local function start_qr()
     S.reset()
     S.qr_texts = {}
-    menu_items()[1].callback(nil)
-    S.button(S.last("ButtonDialog"), "Show a QR code").callback()
-    return S.last("InfoMessage")
+    menu_items()[1].callback(nil) -- one tap: the connect screen, with no choice before it
+    return S.last("ButtonDialog")
 end
 
 T.test("QR code: the reader shows the link as a QR code and the short code, and connects once approved", function()
@@ -1219,11 +1298,14 @@ T.test("QR code: the reader shows the link as a QR code and the short code, and 
     local _, st = count_requests("/device/code")
     local r = st.deviceRequests[#st.deviceRequests]
     T.eq(S.qr_texts[#S.qr_texts], base .. "/koreader/connect?user_code=" .. r.user_code, "the QR code is the approval link")
-    T.eq(msg.image.qr, S.qr_texts[#S.qr_texts])
-    T.contains(msg.text, r.user_code)
-    T.contains(msg.text, base:gsub("^https?://", "") .. "/koreader/connect")
+    T.eq(msg.added[1][1].image.qr, S.qr_texts[#S.qr_texts], "the QR code is on the screen")
+    T.contains(msg.title, r.user_code)
+    T.contains(msg.title, base:gsub("^https?://", "") .. "/koreader/connect")
+    T.eq(msg.dismissable, false, "a tap beside the screen does not close it")
+    T.eq(msg.added[1].not_focusable, true)
+    T.ok(S.button(msg, "Cancel") and S.button(msg, "Type a code from Graspium instead"))
     T.eq(r.device_model, "Kobo_spaBW")
-    T.ok(not msg.text:find("grd_", 1, true), "the device code is never shown")
+    T.ok(not msg.title:find("grd_", 1, true), "the device code is never shown")
 
     S.runScheduled() -- first poll: not approved yet
     T.eq(plugin:get("token"), nil)
@@ -1232,7 +1314,7 @@ T.test("QR code: the reader shows the link as a QR code and the short code, and 
     mock("POST", "/__mock/device", { action = "approve" })
     S.runScheduled()
     T.ok(plugin:get("token"), "token stored")
-    T.ok(not msg._open, "the QR message is closed")
+    T.ok(not msg._open, "the connect screen is closed")
     T.contains(S.last("InfoMessage").text, "Connected to Graspium as f***@example.com")
     local _, after = count_requests("/device/token")
     T.eq(after.deviceRequests[#after.deviceRequests].status, "consumed")
@@ -1265,9 +1347,10 @@ T.test("QR code: an expired request ends with a clear message", function()
     T.eq(count_requests("/device/token"), before, "no poll after the expiry")
 end)
 
-T.test("QR code: tapping the message away stops polling", function()
+T.test("QR code: Cancel closes the screen and stops polling", function()
     local msg = start_qr()
-    require("ui/uimanager"):close(msg)
+    S.button(msg, "Cancel").callback()
+    T.ok(not msg._open)
     local before = count_requests("/device/token")
     S.runScheduled()
     T.eq(count_requests("/device/token"), before)
@@ -1362,6 +1445,14 @@ T.test("paired download: a claim file while paired is removed unused; a malforme
     T.ok(not claim_file_exists(), "never run as code, just removed")
 end)
 
+T.test("QR code: closed by KOReader itself, the screen stops polling", function()
+    local msg = start_qr()
+    msg:onCloseWidget()
+    local before = count_requests("/device/token")
+    S.runScheduled()
+    T.eq(count_requests("/device/token"), before)
+end)
+
 T.test("paired download: a claim that keeps failing still leads to the QR code and the typed code", function()
     S.reset()
     mock("POST", "/__mock/claim", { claim = claim_secret(5) })
@@ -1374,15 +1465,16 @@ T.test("paired download: a claim that keeps failing still leads to the QR code a
         T.ok(claim_file_exists(), "kept for the next automatic try (round " .. round .. ")")
         local err = S.last("InfoMessage")
         T.contains(err.text, "Graspium had a problem answering")
-        T.eq(S.last("ButtonDialog"), nil, "the error first, the choice after it")
+        T.eq(S.last("ButtonDialog"), nil, "the error first, the connect screen after it")
         require("ui/uimanager"):close(err) -- tapping the error away
-        local choice = S.last("ButtonDialog")
-        T.ok(choice, "the connect choice follows the error")
-        T.ok(S.button(choice, "Show a QR code"), "QR code reachable")
-        T.ok(S.button(choice, "Type a code"), "typed code reachable")
+        local screen = S.last("ButtonDialog")
+        T.ok(screen, "the connect screen follows the error")
+        T.ok(screen.added and screen.added[1], "QR code shown")
         if round == 2 then
-            S.button(choice, "Type a code").callback()
+            S.button(screen, "Type a code from Graspium instead").callback()
             T.ok(S.last("InputDialog"), "the code dialog opens")
+        else
+            S.button(screen, "Cancel").callback()
         end
     end
     mock("POST", "/__mock/config", { claim_down = false })

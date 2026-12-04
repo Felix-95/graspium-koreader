@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.7.0 (2026-12-04)
+
+- *Connect to Graspium…* opens the connect screen directly, with nothing to choose first: the QR
+  code, the address and the short code on one screen. It stays until the reader is connected, the
+  code runs out or you press *Cancel*; a tap beside it no longer closes it (with the reader turned
+  sideways it still does, where the buttons may not fit on the screen). Typing a code from
+  Graspium's settings is a button on the same screen (*Type a code from Graspium instead*).
+- A library bigger than one run (10 books / 300 MB) now arrives in one go: after each batch the
+  next one starts a few seconds later, until every book is on the reader, a download fails for a
+  network reason or the free space is used up; at Graspium's download limit per minute it waits a
+  minute and goes on. Before, the rest waited for the next wake-up or
+  *Sync now*, at most every 10 minutes. The notice after a batch says how many more are coming.
+- The status line counts what is on the reader: "12 of 127 books on this reader" instead of the
+  size of the Graspium library alone.
+
 ## 0.6.0 (2026-12-03)
 
 - While Graspium answers, the waiting strip shows the book's own small animation instead of the
